@@ -13,23 +13,30 @@ function renderFree() {
   const wHtml = whites.map((m) => `<button class="fw" data-midi="${m}"><span>${m % 12 === 0 ? noteLabel(m) : ''}</span></button>`).join('');
   let bHtml = '';
   whites.forEach((m, i) => { if (isBlack(m + 1) && m + 1 <= FREE_HI) bHtml += `<button class="fb" data-midi="${m + 1}" style="left:${(i + 1) * ww - bw / 2}%;width:${bw}%"></button>`; });
-  const sens = save.settings.sens || 2;
   view.innerHTML = `<div class="free">
-    <div class="free-bar">
-      <div class="free-note" id="f-note"><b id="f-name">—</b><small id="f-info">${Free.listening ? 'Je t’écoute…' : 'Joue sur l’écran'}</small></div>
-      <div class="seg sm free-sens ${Free.listening ? '' : 'hidden'}" id="f-sens" aria-label="Sensibilité de l’écoute">
-        ${[1, 2, 3].map((v) => `<button data-v="${v}" class="${v === sens ? 'on' : ''}">${['Basse', 'Normale', 'Haute'][v - 1]}</button>`).join('')}
-      </div>
+    <div class="free-top">
+      <button class="l-close" id="f-close" aria-label="Fermer">✕</button>
+      <div class="p-title"><b id="f-name">Piano libre</b><span id="f-info">${Free.listening ? 'Je t’écoute…' : 'Joue sur l’écran'}</span></div>
       <button class="mic-btn ${Free.listening ? 'on' : ''}" id="f-mic">${Free.listening ? '🎤 Stop' : '🎤 Écoute'}</button>
+      <button class="top-btn" id="f-rot" aria-label="Tourner l'écran">↻</button>
+      <button class="top-btn" id="f-gear" aria-label="Réglages">⚙️</button>
     </div>
     <div class="free-meter ${Free.listening ? '' : 'off'}" id="f-meter"><div id="f-meter-in"></div></div>
     <div class="free-kb" id="f-kb">${wHtml}${bHtml}</div>
+    <div class="p-panel hidden" id="f-panel">
+      <div class="p-row"><span>Écoute</span><div class="seg sm" id="f-sens">
+        ${[1, 2, 3].map((v) => `<button data-v="${v}">${['Basse', 'Normale', 'Haute'][v - 1]}</button>`).join('')}</div></div>
+    </div>
   </div>`;
+  const paintSens = () => document.querySelectorAll('#f-sens button').forEach((x) => x.classList.toggle('on', Number(x.dataset.v) === (save.settings.sens || 2)));
+  paintSens();
   $('#f-mic').addEventListener('click', toggleFreeListen);
+  $('#f-close').addEventListener('click', () => document.querySelector('.tab[data-tab=morceaux]').click());
+  $('#f-rot').addEventListener('click', rotateScreen);
+  $('#f-gear').addEventListener('click', () => { $('#f-panel').classList.toggle('hidden'); $('#f-gear').classList.toggle('on'); });
   $('#f-sens').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    save.settings.sens = Number(b.dataset.v); persist();
-    document.querySelectorAll('#f-sens button').forEach((x) => x.classList.toggle('on', x === b));
+    save.settings.sens = Number(b.dataset.v); persist(); paintSens();
   });
   bindFreeKeys($('#f-kb'));
   if (Free.listening && !Free.raf) Free.raf = requestAnimationFrame(freeLoop);
@@ -135,7 +142,7 @@ function freeLoop(ts) {
       name.textContent = r.notes.map((n) => noteLabel(n.midi)).join(' ');
       info.textContent = r.notes.length === 1 ? `${Math.round(r.f)} Hz · netteté ${Math.round(r.notes[0].snr)} dB` : `${r.notes.length} notes`;
     } else if (ts - Free.seen > 450) {
-      Free.lastNotes = []; name.textContent = '—'; info.textContent = 'Je t’écoute…';
+      Free.lastNotes = []; name.textContent = 'Piano libre'; info.textContent = 'Je t’écoute…';
     }
     document.querySelectorAll('#f-kb .det').forEach((k) => k.classList.remove('det'));
     Free.lastNotes.forEach((n) => { const el = keyEl(n.midi); if (el) el.classList.add('det'); });

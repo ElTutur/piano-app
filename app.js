@@ -456,9 +456,13 @@ async function rotateScreen() {
   const next = innerWidth > innerHeight ? 'portrait' : 'landscape';
   save.settings.orientation = next; persist();
   try {
+    // Dans le navigateur, le verrou d'orientation exige le plein écran.
     if (!isInstalled() && !document.fullscreenElement && document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
     await screen.orientation.lock(next);
-  } catch (e) { toast('Tourne simplement ton téléphone pour changer d’orientation.'); }
+  } catch (e) {
+    try { screen.orientation.unlock(); } catch (e2) { /* rien */ }
+    toast('Ton téléphone refuse le verrou : tourne-le simplement (active la rotation automatique).');
+  }
 }
 
 function renderProfile() {
