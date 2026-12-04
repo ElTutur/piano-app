@@ -106,7 +106,7 @@ function defaultSave() {
     version: 1, created: today(), xp: 0, lessons: {},
     streak: { count: 0, best: 0, last: null },
     daily: { day: null, xp: 0 },
-    settings: { goal: 20, errorMode: 'phrase', sound: true, orientation: 'landscape', sens: 2 },
+    settings: { goal: 20, errorMode: 'phrase', sound: true, orientation: 'landscape', sens: 2, multi: true },
     songs: {}, // réglages du lecteur par morceau (vitesse, mains, dernière phrase)
     tutos: [], // liens de tutoriels enregistrés
     imported: [] // morceaux importés depuis un fichier MIDI

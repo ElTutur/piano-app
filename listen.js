@@ -18,6 +18,7 @@ const MIC_SENS = {
 };
 const SUBHARM = [12, 19, 24, 28, 31, 34]; // écarts (en demi-tons) entre une note et ses harmoniques 2 à 7
 const micThresholds = () => MIC_SENS[(typeof save !== 'undefined' && save.settings && save.settings.sens) || 2] || MIC_SENS[2];
+const multiOn = () => !(typeof save !== 'undefined' && save.settings && save.settings.multi === false);
 const mFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
 const Mic = { ctx: null, stream: null, src: null, an: null, fbuf: null, tbuf: null, frame: 0, st: null, last: { notes: [], pcs: new Map(), midi: null, f: 0, rms: 0, fresh: false, dt: 0 }, lastTs: 0 };
@@ -62,6 +63,8 @@ function readMic() {
   let s = 0; for (let i = 0; i < Mic.tbuf.length; i += 4) s += Mic.tbuf[i] * Mic.tbuf[i];
   const rms = Math.sqrt(s / (Mic.tbuf.length / 4));
   const res = detectNotes(Mic.fbuf, Mic.ctx.sampleRate, MIC_FFT, micThresholds().sel, Mic.st);
+  // Sans multinote : seule la note la plus nette compte (pas de fantômes ni de notes voisines qui traînent).
+  if (!multiOn() && res.notes.length > 1) res.notes = [res.notes.slice().sort((a, b) => b.snr - a.snr)[0]];
   const pcs = new Map();
   res.notes.forEach((n) => { const pc = n.midi % 12; if (!pcs.has(pc) || pcs.get(pc) < n.snr) pcs.set(pc, n.snr); });
   const top = res.notes.slice().sort((a, b) => b.snr - a.snr)[0];

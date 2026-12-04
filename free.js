@@ -24,12 +24,16 @@ function renderFree() {
     <div class="free-meter ${Free.listening ? '' : 'off'}" id="f-meter"><div id="f-meter-in"></div></div>
     <div class="free-kb" id="f-kb">${wHtml}${bHtml}</div>
     <div class="p-panel hidden" id="f-panel">
+      <div class="p-row"><span>Accords</span><div class="seg sm" id="f-multi">
+        <button data-v="true">Ensemble</button><button data-v="false">1 note</button></div></div>
       <div class="p-row"><span>Écoute</span><div class="seg sm" id="f-sens">
         ${[1, 2, 3].map((v) => `<button data-v="${v}">${['Basse', 'Normale', 'Haute'][v - 1]}</button>`).join('')}</div></div>
     </div>
   </div>`;
   const paintSens = () => document.querySelectorAll('#f-sens button').forEach((x) => x.classList.toggle('on', Number(x.dataset.v) === (save.settings.sens || 2)));
-  paintSens();
+  const paintMulti = () => document.querySelectorAll('#f-multi button').forEach((x) => x.classList.toggle('on', (x.dataset.v === 'true') === multiOn()));
+  paintSens(); paintMulti();
+  $('#f-multi').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; save.settings.multi = b.dataset.v === 'true'; persist(); paintMulti(); });
   $('#f-mic').addEventListener('click', toggleFreeListen);
   $('#f-close').addEventListener('click', () => document.querySelector('.tab[data-tab=morceaux]').click());
   $('#f-rot').addEventListener('click', rotateScreen);

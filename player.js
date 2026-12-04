@@ -153,6 +153,8 @@ function playerHTML() {
         <button data-h="soundLeft"></button><button data-h="soundRight"></button></div></div>
       <div class="p-row"><span>Noms</span><div class="seg sm" data-opt="names">
         <button data-v="true">Affichés</button><button data-v="false">Cachés</button></div></div>
+      <div class="p-row"><span>Accords</span><div class="seg sm" id="p-multi">
+        <button data-v="true">Ensemble</button><button data-v="false">À la suite</button></div></div>
       <div class="p-row"><span>Écoute</span><div class="seg sm" id="p-sens">
         <button data-v="1">Basse</button><button data-v="2">Normale</button><button data-v="3">Haute</button></div></div>
       <div class="p-row"><span>Erreur</span><div class="seg sm" id="p-err">
@@ -181,6 +183,11 @@ function bindPlayer() {
   $('#p-gear').addEventListener('click', () => { $('#p-panel').classList.toggle('hidden'); updateControls(); });
   $('#p-speed').addEventListener('click', () => {
     const v = [0.5, 0.75, 1]; P.pr.speed = v[(Math.max(0, v.indexOf(P.pr.speed)) + 1) % v.length]; persist(); updateOptions();
+  });
+  $('#p-multi').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    save.settings.multi = b.dataset.v === 'true'; persist(); updateOptions();
+    if (P.listen) { buildTargets(); syncTarget(P.t < P.song.phrases[P.phraseIdx].start ? P.song.phrases[P.phraseIdx].start : undefined); }
   });
   $('#p-sens').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -282,8 +289,11 @@ function buildTargets() {
     const g = groups[groups.length - 1];
     if (g && n.start - g.start <= 0.07) g.notes.push(n); else groups.push({ start: n.start, notes: [n] });
   });
-  groups.forEach((g) => { g.pcs = [...new Set(g.notes.map((n) => n.midi % 12))]; g.notes.sort((a, b) => a.midi - b.midi); });
-  P.targets = groups;
+  groups.forEach((g) => { g.notes.sort((a, b) => a.midi - b.midi); });
+  // Multinote coupé : les notes d'un accord (ou des deux mains) deviennent des cibles à la suite, de la plus grave à la plus aiguë.
+  const seq = multiOn() ? groups : groups.flatMap((g) => g.notes.map((n) => ({ start: g.start, notes: [n] })));
+  seq.forEach((g) => { g.pcs = [...new Set(g.notes.map((n) => n.midi % 12))]; });
+  P.targets = seq;
   P.listenHand = hd === 'both' ? 'both' : hd;
   syncTarget();
 }
@@ -327,7 +337,7 @@ function chordNames(tg) { return tg.notes.map((n) => noteName(n.midi)).join(' ')
 //    quelques dB par rapport à son plus bas niveau depuis le début de l'attente (une note déjà qui sonne ne compte pas,
 //    une note rejouée oui) ; l'ordre entre les notes n'a aucune importance ;
 //  - une autre note qui apparaît nettement et reste plus de 0,25 s est une erreur.
-function validateTarget(tg) { P.ti++; P.waiting = false; P.gs = null; P.lastDone = performance.now(); flash(true, chordNames(tg)); }
+function validateTarget(tg) { P.prevPcs = new Set(tg.pcs); P.ti++; P.waiting = false; P.gs = null; P.lastDone = performance.now(); flash(true, chordNames(tg)); }
 function registerMistake(tg, gs, midi) {
   P.mistakes++;
   const missing = tg.notes.filter((n) => !gs.need.get(n.midi % 12).ok);
@@ -394,6 +404,10 @@ function listenStep() {
     const l = r.pcs.get(pc) || 0;
     if (l < o.min) o.min = l;
     const wrongNote = r.notes.find((n) => n.midi % 12 === pc && n.midi <= 96);
+    // Pas une vraie fausse note : écho (harmonique) d'une note plus grave bien plus nette, ou reste de la cible qu'on vient de réussir.
+    const ghost = wrongNote && r.notes.some((n2) => n2.midi < wrongNote.midi && SUBHARM.includes(wrongNote.midi - n2.midi) && n2.snr >= l - 3);
+    const ringing = P.prevPcs && P.prevPcs.has(pc) && performance.now() - P.lastDone < 1200;
+    if (ghost || ringing) { o.ms = 0; continue; }
     if (wrongNote && l >= T.err && l >= o.min + T.rise) o.ms += r.dt; else o.ms = Math.max(0, o.ms - r.dt);
     if (o.ms >= 250) {
       registerMistake(tg, gs, wrongNote.midi);
@@ -439,6 +453,7 @@ function updateOptions() {
     b.classList.toggle('on', on);
     b.textContent = `${on ? '🔊' : '🔇'} ${b.dataset.h === 'soundLeft' ? 'Gauche' : 'Droite'}`;
   });
+  playerEl.querySelectorAll('#p-multi button').forEach((b) => b.classList.toggle('on', (b.dataset.v === 'true') === multiOn()));
   playerEl.querySelectorAll('#p-sens button').forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === (save.settings.sens || 2)));
   playerEl.querySelectorAll('#p-err button').forEach((b) => b.classList.toggle('on', b.dataset.v === save.settings.errorMode));
   $('#p-speed').textContent = `${Math.round(P.pr.speed * 100)}%`;
