@@ -429,3 +429,17 @@ body.tab-libre #view { padding: calc(8px + var(--safe-top)) 10px 8px; }
   :root { --tabh: 0px; }
   .free { height: calc(100dvh - 12px - var(--safe-top)); }
 }
+
+.link-btn { display: block; width: 100%; padding: 12px 0 4px; font-weight: 800; font-size: 14px; color: var(--blue-d); text-align: center; text-decoration: underline; }
+
+.free-note { flex: 1 1 140px; order: 0; text-align: left; min-width: 0; }
+.free-note b { font-size: 22px; min-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.free-sens { flex: 0 1 auto; min-width: 190px; }
+.free-bar .mic-btn { margin-left: 0; }
+.fw { font-size: 9px; padding-bottom: 6px; border-radius: 0 0 6px 6px; margin: 0 .5px; border-width: 1.5px; box-shadow: 0 3px 0 var(--gray); }
+.fb { border-radius: 0 0 4px 4px; box-shadow: 0 2px 0 #1f1f1f; }
+.free-kb { max-height: none; }
+@media (orientation: landscape) and (max-height: 620px) {
+  .free-note { text-align: left; display: block; }
+  .free-note b { display: block; font-size: 20px; min-height: 0; }
+}

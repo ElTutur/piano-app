@@ -3,53 +3,34 @@
    et un testeur d'écoute : le micro écoute et affiche la note reconnue (nom, octave, fréquence, volume).
    Utilise le micro de listen.js et les fonctions de dessin de player.js (noteName, isBlack, midiFreq). */
 
-const Free = { start: null, oct: null, listening: false, raf: 0, voices: new Map(), ptr: new Map(), seen: 0, lastMidi: null };
-const FREE_MIN_OCT = 1, FREE_MAX_OCT = 4;
+const Free = { listening: false, raf: 0, voices: new Map(), ptr: new Map(), seen: 0, lastNotes: [] };
+const FREE_LO = 21, FREE_HI = 108; // clavier complet de 88 touches : La0 à Do8
 const noteLabel = (m) => `${noteName(m)}${Math.floor(m / 12) - 1}`;
 
-function freeDefaults() {
-  const land = innerWidth > innerHeight;
-  if (Free.oct == null) Free.oct = land ? 2 : 1;
-  if (Free.start == null) Free.start = land ? 3 : 4; // octave du premier Do (Do4 = Do du milieu)
-}
-function freeRange() { // du Do de départ jusqu'au Do final inclus
-  const lo = 12 * (Free.start + 1), hi = lo + 12 * Free.oct;
-  return [lo, hi];
-}
-
 function renderFree() {
-  freeDefaults();
-  const [lo, hi] = freeRange();
-  const whites = []; for (let m = lo; m <= hi; m++) if (!isBlack(m)) whites.push(m);
+  const whites = []; for (let m = FREE_LO; m <= FREE_HI; m++) if (!isBlack(m)) whites.push(m);
   const ww = 100 / whites.length, bw = ww * 0.62;
-  const wHtml = whites.map((m) => `<button class="fw" data-midi="${m}"><span>${m % 12 === 0 || whites.length <= 9 ? noteLabel(m) : ''}</span></button>`).join('');
+  const wHtml = whites.map((m) => `<button class="fw" data-midi="${m}"><span>${m % 12 === 0 ? noteLabel(m) : ''}</span></button>`).join('');
   let bHtml = '';
-  whites.forEach((m, i) => { if (isBlack(m + 1) && m + 1 < hi) bHtml += `<button class="fb" data-midi="${m + 1}" style="left:${(i + 1) * ww - bw / 2}%;width:${bw}%"></button>`; });
+  whites.forEach((m, i) => { if (isBlack(m + 1) && m + 1 <= FREE_HI) bHtml += `<button class="fb" data-midi="${m + 1}" style="left:${(i + 1) * ww - bw / 2}%;width:${bw}%"></button>`; });
+  const sens = save.settings.sens || 2;
   view.innerHTML = `<div class="free">
     <div class="free-bar">
-      <button class="fbtn" id="f-down" aria-label="Octave plus grave">◀</button>
-      <span class="free-range" id="f-range">${noteLabel(lo)} – ${noteLabel(hi)}</span>
-      <button class="fbtn" id="f-up" aria-label="Octave plus aiguë">▶</button>
-      <span class="free-sep"></span>
-      <button class="fbtn" id="f-less" aria-label="Moins de touches">−</button>
-      <span class="free-range">${Free.oct} oct.</span>
-      <button class="fbtn" id="f-more" aria-label="Plus de touches">＋</button>
       <div class="free-note" id="f-note"><b id="f-name">—</b><small id="f-info">${Free.listening ? 'Je t’écoute…' : 'Joue sur l’écran'}</small></div>
+      <div class="seg sm free-sens ${Free.listening ? '' : 'hidden'}" id="f-sens" aria-label="Sensibilité de l’écoute">
+        ${[1, 2, 3].map((v) => `<button data-v="${v}" class="${v === sens ? 'on' : ''}">${['Basse', 'Normale', 'Haute'][v - 1]}</button>`).join('')}
+      </div>
       <button class="mic-btn ${Free.listening ? 'on' : ''}" id="f-mic">${Free.listening ? '🎤 Stop' : '🎤 Écoute'}</button>
     </div>
     <div class="free-meter ${Free.listening ? '' : 'off'}" id="f-meter"><div id="f-meter-in"></div></div>
     <div class="free-kb" id="f-kb">${wHtml}${bHtml}</div>
   </div>`;
-  const shift = (dOct, dStart) => {
-    Free.oct = Math.max(FREE_MIN_OCT, Math.min(FREE_MAX_OCT, Free.oct + dOct));
-    Free.start = Math.max(1, Math.min(7 - Free.oct, Free.start + dStart));
-    releaseAll(); renderFree();
-  };
-  $('#f-down').addEventListener('click', () => shift(0, -1));
-  $('#f-up').addEventListener('click', () => shift(0, 1));
-  $('#f-less').addEventListener('click', () => shift(-1, 0));
-  $('#f-more').addEventListener('click', () => shift(1, 0));
   $('#f-mic').addEventListener('click', toggleFreeListen);
+  $('#f-sens').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    save.settings.sens = Number(b.dataset.v); persist();
+    document.querySelectorAll('#f-sens button').forEach((x) => x.classList.toggle('on', x === b));
+  });
   bindFreeKeys($('#f-kb'));
   if (Free.listening && !Free.raf) Free.raf = requestAnimationFrame(freeLoop);
 }
@@ -82,14 +63,20 @@ const heldBy = (m, except) => { for (const [id, x] of Free.ptr) if (x === m && i
 function noteOn(m) {
   const el = keyEl(m); if (el) el.classList.add('down');
   voiceOn(m);
-  if (!Free.listening) { $('#f-name').textContent = noteLabel(m); $('#f-info').textContent = `${Math.round(midiFreq(m))} Hz`; }
+  if (!Free.listening) showHeld();
 }
 function noteOff(m, pointerId) {
   if (heldBy(m, pointerId)) return;
   const el = keyEl(m); if (el) el.classList.remove('down');
   voiceOff(m);
+  if (!Free.listening) showHeld();
 }
 function releaseAll() { for (const m of [...Free.voices.keys()]) voiceOff(m); Free.ptr.clear(); }
+function showHeld() {
+  const held = [...new Set(Free.ptr.values())].sort((a, b) => a - b);
+  const n = $('#f-name'), i = $('#f-info'); if (!n) return;
+  if (held.length) { n.textContent = held.map(noteLabel).join(' '); i.textContent = held.length === 1 ? `${Math.round(midiFreq(held[0]))} Hz` : `${held.length} notes`; }
+}
 
 /* ---------- Son tenu tant que la touche est appuyée ---------- */
 function voiceOn(m) {
@@ -124,7 +111,7 @@ async function toggleFreeListen() {
   try {
     releaseAll();
     await startMic();
-    Free.listening = true; Free.seen = 0; Free.lastMidi = null;
+    Free.listening = true; Free.seen = 0; Free.lastNotes = [];
     renderFree();
     toast('Écoute en marche : le son de l’appli est coupé. Joue une note sur ton piano.');
   } catch (e) {
@@ -142,16 +129,16 @@ function freeLoop(ts) {
   Free.raf = 0;
   if (!Free.listening || tab !== 'libre') return;
   const r = readMic(), name = $('#f-name'), info = $('#f-info');
-  if (name) {
-    if (r.midi != null) {
-      Free.lastMidi = r.midi; Free.seen = ts;
-      name.textContent = noteLabel(r.midi);
-      info.textContent = r.f ? `${Math.round(r.f)} Hz` : '';
-    } else if (ts - Free.seen > 400) {
-      Free.lastMidi = null; name.textContent = '—'; info.textContent = 'Je t’écoute…';
+  if (name && r.fresh) {
+    if (r.notes.length) {
+      Free.lastNotes = r.notes; Free.seen = ts;
+      name.textContent = r.notes.map((n) => noteLabel(n.midi)).join(' ');
+      info.textContent = r.notes.length === 1 ? `${Math.round(r.f)} Hz · netteté ${Math.round(r.notes[0].snr)} dB` : `${r.notes.length} notes`;
+    } else if (ts - Free.seen > 450) {
+      Free.lastNotes = []; name.textContent = '—'; info.textContent = 'Je t’écoute…';
     }
     document.querySelectorAll('#f-kb .det').forEach((k) => k.classList.remove('det'));
-    if (Free.lastMidi != null) { const el = keyEl(Free.lastMidi); if (el) el.classList.add('det'); }
+    Free.lastNotes.forEach((n) => { const el = keyEl(n.midi); if (el) el.classList.add('det'); });
     const bar = $('#f-meter-in'); if (bar) bar.style.width = `${Math.min(100, Math.round(r.rms * 600))}%`;
   }
   Free.raf = requestAnimationFrame(freeLoop);

@@ -81,7 +81,7 @@ function openPlayer(id) {
   P = { song, pr, t: song.phrases[idx].start - LEAD, playing: false, loop: false, phraseIdx: idx,
         last: 0, raf: 0, drag: null, pressed: null, wake: null, done: false, started: false,
         listen: false, targets: [], ti: 0, waiting: false, mistakes: 0, flash: null,
-        det: { midi: null, ms: 0 }, attack: true, minRms: 1, lastOk: null };
+        gs: null };
   playerEl.innerHTML = playerHTML();
   playerEl.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
@@ -153,6 +153,8 @@ function playerHTML() {
         <button data-h="soundLeft"></button><button data-h="soundRight"></button></div></div>
       <div class="p-row"><span>Noms</span><div class="seg sm" data-opt="names">
         <button data-v="true">Affichés</button><button data-v="false">Cachés</button></div></div>
+      <div class="p-row"><span>Écoute</span><div class="seg sm" id="p-sens">
+        <button data-v="1">Basse</button><button data-v="2">Normale</button><button data-v="3">Haute</button></div></div>
       <div class="p-row"><span>Erreur</span><div class="seg sm" id="p-err">
         <button data-v="note">Note</button><button data-v="mesure">Mesure</button><button data-v="phrase">Phrase</button></div></div>
     </div>`;
@@ -179,6 +181,10 @@ function bindPlayer() {
   $('#p-gear').addEventListener('click', () => { $('#p-panel').classList.toggle('hidden'); updateControls(); });
   $('#p-speed').addEventListener('click', () => {
     const v = [0.5, 0.75, 1]; P.pr.speed = v[(Math.max(0, v.indexOf(P.pr.speed)) + 1) % v.length]; persist(); updateOptions();
+  });
+  $('#p-sens').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    save.settings.sens = Number(b.dataset.v); persist(); updateOptions();
   });
   $('#p-err').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -265,15 +271,20 @@ async function setWake(on) { // garde l'écran allumé pendant la lecture
 }
 
 /* ---------- Mode écoute (micro) ---------- */
-// Une cible par moment où la main écoutée commence une note (pour un accord : la note du haut).
+// Une cible par moment où une note commence : toutes les notes qui commencent en même temps (accord, deux mains)
+// forment UNE cible, à jouer dans n'importe quel ordre. On écoute les mains affichées (« Les 2 » = les deux mains).
 function buildTargets() {
-  const hand = P.pr.hands === 'left' ? 'left' : 'right';
-  let ns = P.song.notes.filter((n) => n.hand === hand);
+  const hd = P.pr.hands;
+  let ns = P.song.notes.filter((n) => hd === 'both' || n.hand === hd);
   if (!ns.length) ns = P.song.notes;
-  const byStart = new Map();
-  ns.forEach((n) => { const k = n.start; if (!byStart.has(k) || byStart.get(k).midi < n.midi) byStart.set(k, n); });
-  P.targets = [...byStart.values()].sort((a, b) => a.start - b.start);
-  P.listenHand = hand;
+  const groups = [];
+  ns.slice().sort((a, b) => a.start - b.start).forEach((n) => {
+    const g = groups[groups.length - 1];
+    if (g && n.start - g.start <= 0.07) g.notes.push(n); else groups.push({ start: n.start, notes: [n] });
+  });
+  groups.forEach((g) => { g.pcs = [...new Set(g.notes.map((n) => n.midi % 12))]; g.notes.sort((a, b) => a.midi - b.midi); });
+  P.targets = groups;
+  P.listenHand = hd === 'both' ? 'both' : hd;
   syncTarget();
 }
 // from : premier temps à écouter (début de phrase quand on démarre avec un temps d'avance).
@@ -281,7 +292,7 @@ function syncTarget(from) {
   if (!P) return;
   const t0 = from != null ? from : P.t - 0.01;
   let i = 0; while (i < P.targets.length && P.targets[i].start < t0) i++;
-  P.ti = i; P.waiting = false; P.attack = true; P.lastOk = null;
+  P.ti = i; P.waiting = false; P.gs = null;
 }
 async function toggleListen() {
   unlockAudio();
@@ -295,7 +306,7 @@ async function toggleListen() {
       P.listen = true; P.mistakes = 0;
       const ph = P.song.phrases[P.phraseIdx];
       syncTarget(P.t < ph.start ? ph.start : undefined);
-      toast(`J’écoute la main ${P.listenHand === 'left' ? 'gauche' : 'droite'}, une note à la fois. Le son de l’appli est coupé.`);
+      toast(`J’écoute ${P.listenHand === 'both' ? 'les deux mains' : 'la main ' + (P.listenHand === 'left' ? 'gauche' : 'droite')} : accords et notes simultanées dans n’importe quel ordre. Le son de l’appli est coupé.`);
     } catch (e) {
       toast(location.hostname.endsWith('claude.ai') || window.top !== window
         ? 'Le micro n’est pas disponible dans ce lien. Il marche dans l’appli installée.'
@@ -309,30 +320,55 @@ function flash(ok, text) {
   f.textContent = text; f.className = `p-flash ${ok ? 'ok' : 'ko'} pop`;
   clearTimeout(flash.timer); flash.timer = setTimeout(() => { if ($('#p-flash')) $('#p-flash').classList.add('hidden'); }, ok ? 500 : 1600);
 }
-function listenStep(dt) {
+function chordNames(tg) { return tg.notes.map((n) => noteName(n.midi)).join(' '); }
+// Une analyse du micro environ 25 fois par seconde. Pour la cible en attente :
+//  - chaque note à jouer (par nom de note, dans n'importe quelle octave) doit apparaître franchement, et monter d'au moins
+//    quelques dB par rapport à son plus bas niveau depuis le début de l'attente (une note déjà qui sonne ne compte pas,
+//    une note rejouée oui) ; l'ordre entre les notes n'a aucune importance ;
+//  - une autre note qui apparaît nettement et reste plus de 0,25 s est une erreur.
+function listenStep() {
   const r = readMic();
-  // Début d'une nouvelle note : le volume remonte nettement.
-  if (r.rms > Math.max(0.02, P.minRms * 1.8)) P.attack = true;
-  P.minRms = Math.min(P.minRms, r.rms || 0);
-  if (r.midi === P.det.midi) P.det.ms += dt * 1000; else P.det = { midi: r.midi, ms: 0 };
-  $('#p-mic').textContent = r.midi != null ? `🎤 ${noteName(r.midi)}` : '🎤 …';
-  if (!P.waiting || r.midi == null) return;
+  const mic = $('#p-mic');
+  if (mic) mic.textContent = r.notes.length ? '🎤 ' + r.notes.slice(0, 3).map((n) => noteName(n.midi)).join(' ') : '🎤 …';
+  if (!r.fresh || !P.waiting) return;
   const tg = P.targets[P.ti]; if (!tg) return;
-  const pc = ((r.midi % 12) + 12) % 12, want = tg.midi % 12;
-  const fresh = P.attack || pc !== P.lastOk; // évite de valider une note qui sonne encore
-  if (pc === want && P.det.ms >= 60 && fresh) { // bonne note (on accepte une autre octave)
-    P.ti++; P.waiting = false; P.lastOk = pc; P.attack = false; P.minRms = r.rms;
-    flash(true, noteName(tg.midi));
-  } else if (pc !== want && pc !== P.lastOk && P.det.ms >= 250 && P.attack) { // mauvaise note, bien tenue
-    P.mistakes++; P.attack = false; P.minRms = r.rms;
-    flash(false, `${noteName(r.midi)} au lieu de ${noteName(tg.midi)}`);
-    const mode = save.settings.errorMode;
-    if (mode === 'phrase') goPhrase(phraseAt(tg.start));
-    else if (mode === 'mesure') {
-      const bm = P.song.beatsPerMeasure, ms = Math.floor(tg.start / bm) * bm;
-      seek(ms - 1); syncTarget(ms);
+  const T = micThresholds();
+  let gs = P.gs;
+  if (!gs || gs.ti !== P.ti) {
+    gs = P.gs = { ti: P.ti, need: new Map(), other: new Map() };
+    tg.pcs.forEach((pc) => gs.need.set(pc, { min: r.pcs.get(pc) || 0, cnt: 0, ok: false }));
+    r.pcs.forEach((l, pc) => { if (!gs.need.has(pc)) gs.other.set(pc, { min: l, ms: 0 }); });
+  }
+  for (const [pc, st] of gs.need) {
+    const l = r.pcs.get(pc) || 0;
+    if (l < st.min) st.min = l;
+    if (!st.ok) { if (l >= T.on && l >= st.min + T.rise) { if (++st.cnt >= 2) st.ok = true; } else st.cnt = 0; }
+  }
+  if ([...gs.need.values()].every((s) => s.ok)) {
+    P.ti++; P.waiting = false; P.gs = null;
+    flash(true, chordNames(tg));
+    return;
+  }
+  // Fausse note : un nom de note qui n'est pas dans la cible, nettement présent et qui vient d'être joué.
+  r.pcs.forEach((l, pc) => { if (!gs.need.has(pc) && !gs.other.has(pc)) gs.other.set(pc, { min: 0, ms: 0 }); });
+  for (const [pc, o] of gs.other) {
+    const l = r.pcs.get(pc) || 0;
+    if (l < o.min) o.min = l;
+    const wrongNote = r.notes.find((n) => n.midi % 12 === pc && n.midi <= 96);
+    if (wrongNote && l >= T.err && l >= o.min + T.rise) o.ms += r.dt; else o.ms = Math.max(0, o.ms - r.dt);
+    if (o.ms >= 250) {
+      P.mistakes++;
+      const missing = tg.notes.filter((n) => !gs.need.get(n.midi % 12).ok);
+      flash(false, `${noteName(wrongNote.midi)} au lieu de ${chordNames({ notes: missing.length ? missing : tg.notes })}`);
+      const mode = save.settings.errorMode;
+      if (mode === 'phrase') goPhrase(phraseAt(tg.start));
+      else if (mode === 'mesure') {
+        const bm = P.song.beatsPerMeasure, ms = Math.floor(tg.start / bm) * bm;
+        seek(ms - 1); syncTarget(ms);
+      } else syncTarget(tg.start);
+      updatePhraseUI();
+      return;
     }
-    updatePhraseUI();
   }
 }
 
@@ -350,7 +386,7 @@ function updateControls() {
   const hint = $('#p-hint');
   hint.classList.toggle('hidden', P.playing);
   hint.textContent = P.done ? `Bravo, morceau terminé !${P.listen ? ` Erreurs : ${P.mistakes}.` : ''} Choisis une phrase ou relance.`
-    : !P.started ? (P.listen ? 'Appuie sur lecture : la musique t’attend à chaque note.' : 'Appuie sur lecture. Mets en pause et reviens en arrière quand tu veux.')
+    : !P.started ? (P.listen ? 'Appuie sur lecture : la musique t’attend à chaque note ou accord.' : 'Appuie sur lecture. Mets en pause et reviens en arrière quand tu veux.')
     : 'Pause. Glisse les notes pour avancer ou reculer.';
 }
 function updatePhraseUI() {
@@ -372,6 +408,7 @@ function updateOptions() {
     b.classList.toggle('on', on);
     b.textContent = `${on ? '🔊' : '🔇'} ${b.dataset.h === 'soundLeft' ? 'Gauche' : 'Droite'}`;
   });
+  playerEl.querySelectorAll('#p-sens button').forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === (save.settings.sens || 2)));
   playerEl.querySelectorAll('#p-err button').forEach((b) => b.classList.toggle('on', b.dataset.v === save.settings.errorMode));
   $('#p-speed').textContent = `${Math.round(P.pr.speed * 100)}%`;
   $('#p-tempo').textContent = `${Math.round(P.song.bpm * P.pr.speed)} bpm`;
@@ -458,16 +495,20 @@ function draw() {
   g.fillStyle = '#ffc800'; g.fillRect(0, hitY - 3, W, 3);
 
   // Clavier
-  const want = P.listen && P.waiting && P.targets[P.ti] ? P.targets[P.ti].midi : null;
+  const want = new Set(); // touches à jouer (clignotent) : celles de la cible pas encore validées
+  if (P.listen && P.waiting && P.targets[P.ti]) {
+    const gs = P.gs && P.gs.ti === P.ti ? P.gs : null;
+    P.targets[P.ti].notes.forEach((n) => { const st = gs && gs.need.get(n.midi % 12); if (!(st && st.ok)) want.add(n.midi); });
+  }
   const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 150);
   g.fillStyle = '#e5e5e5'; g.fillRect(0, hitY, W, kbH);
   const showNames = lay.ww >= 18;
   for (const m of lay.whites) {
     const k = keyX[m], on = active[m], pressed = P.pressed === m;
-    g.fillStyle = m === want ? `rgba(255,200,0,${0.45 + 0.55 * pulse})` : on ? HAND_COL[on][0] : pressed ? '#ddf4ff' : '#fff';
+    g.fillStyle = want.has(m) ? `rgba(255,200,0,${0.45 + 0.55 * pulse})` : on ? HAND_COL[on][0] : pressed ? '#ddf4ff' : '#fff';
     rr(g, k.x + 1, hitY, k.w - 2, kbH - 4, 6); g.fill();
     if (showNames || m % 12 === 0) {
-      g.fillStyle = on && m !== want ? '#fff' : m % 12 === 0 ? '#777' : '#afafaf';
+      g.fillStyle = on && !want.has(m) ? '#fff' : m % 12 === 0 ? '#777' : '#afafaf';
       g.font = `800 ${lay.ww >= 24 ? 11 : 9}px system-ui, sans-serif`;
       g.fillText(noteName(m), k.x + k.w / 2, hitY + kbH - 14);
     }
@@ -475,7 +516,7 @@ function draw() {
   for (let m = P.lo; m <= P.hi; m++) {
     if (!isBlack(m)) continue;
     const k = keyX[m], on = active[m], pressed = P.pressed === m;
-    g.fillStyle = m === want ? '#ffc800' : on ? HAND_COL[on][1] : pressed ? '#1cb0f6' : '#3c3c3c';
+    g.fillStyle = want.has(m) ? '#ffc800' : on ? HAND_COL[on][1] : pressed ? '#1cb0f6' : '#3c3c3c';
     rr(g, k.x, hitY, k.w, kbH * 0.62, 5); g.fill();
   }
 }
@@ -494,7 +535,7 @@ function playBetween(a, b) {
 function frame(ts) {
   if (!P) return;
   const dt = Math.min(0.1, (ts - (P.last || ts)) / 1000); P.last = ts;
-  if (P.listen) listenStep(dt);
+  if (P.listen) listenStep();
   if (P.playing && !(P.listen && P.waiting)) {
     const prev = P.t;
     let next = P.t + dt * (P.song.bpm / 60) * P.pr.speed;

@@ -59,6 +59,18 @@ const Supa = {
     if (!res.ok) { const e = new Error(data.msg || data.error_description || data.message || 'erreur'); e.code = data.error_code || data.code || res.status; throw e; }
     return data;
   },
+  // Mot de passe oublié : envoie un mail avec un lien (qui ramène ici avec type=recovery).
+  async recover(email) {
+    return this.auth('recover?redirect_to=' + encodeURIComponent(location.origin + location.pathname), { email });
+  },
+  async setPassword(accessToken, password) {
+    const res = await fetch(SUPA_URL + '/auth/v1/user', {
+      method: 'PUT', headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' }, body: JSON.stringify({ password })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(data.msg || data.message || 'erreur'); e.code = data.error_code || data.code || res.status; throw e; }
+    return data;
+  },
   async token() {
     const s = this.session;
     if (!s) throw new Error('déconnecté');
@@ -80,11 +92,19 @@ const Supa = {
   }
 };
 // Lien de confirmation reçu par e-mail : il ramène dans l'appli avec la session dans l'adresse (#access_token=…).
+let supaRecovery = null; // jeton reçu par un lien « mot de passe oublié » : sert à choisir un nouveau mot de passe
 function supaReadHash() {
+  if (/error_code=/.test(location.hash)) { // lien expiré ou déjà utilisé
+    const p = new URLSearchParams(location.hash.slice(1));
+    history.replaceState(null, '', location.pathname + location.search);
+    setTimeout(() => toast(p.get('error_code') === 'otp_expired' ? 'Ce lien a expiré. Refais une demande « mot de passe oublié ».' : 'Ce lien ne marche plus.'), 600);
+    return false;
+  }
   if (!location.hash.includes('access_token=')) return false;
   const p = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, '', location.pathname + location.search);
   if (!p.get('refresh_token')) return false;
+  if (p.get('type') === 'recovery') supaRecovery = p.get('access_token');
   let user = {};
   try { user = JSON.parse(atob(p.get('access_token').split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch (e) { /* illisible */ }
   Supa.store(Supa.fromAuth({ access_token: p.get('access_token'), refresh_token: p.get('refresh_token'),
@@ -122,7 +142,8 @@ async function cloudInit() {
       const fromMail = supaReadHash();
       if (!Supa.session) { Cloud.status = 'login'; renderCloudStatus(); return; }
       Cloud.back = supaBackend();
-      if (fromMail) toast('Compte confirmé, tu es connecté !');
+      if (supaRecovery) { setTimeout(() => openNewPassword(supaRecovery), 500); supaRecovery = null; }
+      else if (fromMail) toast('Compte confirmé, tu es connecté !');
     }
     await cloudConnect(false);
   } catch (e) {
@@ -238,10 +259,12 @@ function openLogin() {
     <p class="dlg-msg" id="lg-err" style="color:#e5484d;font-size:14px;min-height:1em"></p>
     <button class="btn" id="lg-in">Se connecter</button>
     <button class="btn ghost" id="lg-up">Créer mon compte</button>
+    <button class="link-btn" id="lg-forgot" type="button">Mot de passe oublié ?</button>
     <button class="btn ghost" data-close>Annuler</button>`);
   const err = (m) => { d.querySelector('#lg-err').textContent = m; };
   const vals = () => ({ email: d.querySelector('#lg-mail').value.trim(), password: d.querySelector('#lg-pass').value });
   const busy = (on) => d.querySelectorAll('.btn').forEach((b) => { b.disabled = on; });
+  d.querySelector('#lg-forgot').addEventListener('click', () => openForgot(d.querySelector('#lg-mail').value.trim()));
   d.querySelector('#lg-in').addEventListener('click', async () => {
     const v = vals(); if (!v.email || !v.password) return err('Écris ton e-mail et ton mot de passe.');
     busy(true);
@@ -265,6 +288,53 @@ function openLogin() {
       err(e.code === 'user_already_exists' ? 'Ce compte existe déjà : clique « Se connecter ».'
         : e.code === 'weak_password' ? 'Mot de passe trop faible.' : e.code === 'over_email_send_rate_limit' ? 'Trop d’e-mails envoyés : réessaie dans une heure.'
         : 'Création impossible. Vérifie ton réseau.');
+    }
+  });
+}
+// Mot de passe oublié : on demande l'e-mail, Supabase envoie un lien.
+function openForgot(prefill) {
+  const d = showDialog(`<p class="dlg-msg">Mot de passe oublié ? Écris ton e-mail : tu recevras un lien pour en choisir un nouveau.</p>
+    <input class="dlg-input" id="fg-mail" type="email" autocomplete="email" placeholder="E-mail" value="${esc(prefill || '')}">
+    <p class="dlg-msg" id="fg-err" style="color:#e5484d;font-size:14px;min-height:1em"></p>
+    <button class="btn" id="fg-send">Envoyer le lien</button>
+    <button class="btn ghost" data-close>Annuler</button>`);
+  const err = (m) => { d.querySelector('#fg-err').textContent = m; };
+  d.querySelector('#fg-send').addEventListener('click', async () => {
+    const email = d.querySelector('#fg-mail').value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) return err('Écris une adresse e-mail valide.');
+    const btn = d.querySelector('#fg-send'); btn.disabled = true;
+    try {
+      await Supa.recover(email);
+      closeDialog();
+      showDialog(`<p class="dlg-msg">C’est envoyé ! Si un compte existe pour ${esc(email)}, un mail avec un lien vient d’arriver (regarde aussi les spams).</p>
+        <p class="muted" style="font-weight:600;margin:-6px 0 14px">Clique le lien dans le mail : il ouvre l’appli et te laisse choisir un nouveau mot de passe.</p>
+        <button class="btn" data-close>OK</button>`);
+    } catch (e) {
+      btn.disabled = false;
+      err(e.code === 'over_email_send_rate_limit' || e.code === 429 ? 'Trop de mails envoyés : réessaie dans une heure.' : 'Envoi impossible. Vérifie ton réseau.');
+    }
+  });
+}
+// Arrivée par le lien du mail : choix du nouveau mot de passe (la session de récupération est déjà ouverte).
+function openNewPassword(accessToken) {
+  const d = showDialog(`<p class="dlg-msg">Choisis ton nouveau mot de passe.</p>
+    <input class="dlg-input" id="np-pass" type="password" autocomplete="new-password" placeholder="Nouveau mot de passe (6 caractères min.)">
+    <input class="dlg-input" id="np-pass2" type="password" autocomplete="new-password" placeholder="Écris-le une 2e fois">
+    <p class="dlg-msg" id="np-err" style="color:#e5484d;font-size:14px;min-height:1em"></p>
+    <button class="btn" id="np-ok">Enregistrer</button>`);
+  d.addEventListener('click', (e) => { if (e.target === d) e.stopImmediatePropagation(); }, true); // pas de fermeture en touchant à côté
+  const err = (m) => { d.querySelector('#np-err').textContent = m; };
+  d.querySelector('#np-ok').addEventListener('click', async () => {
+    const a = d.querySelector('#np-pass').value, b = d.querySelector('#np-pass2').value;
+    if (a.length < 6) return err('6 caractères minimum.');
+    if (a !== b) return err('Les deux mots de passe ne sont pas les mêmes.');
+    const btn = d.querySelector('#np-ok'); btn.disabled = true;
+    try {
+      await Supa.setPassword(accessToken, a);
+      closeDialog(); toast('Mot de passe changé ! Tu es connecté.'); render();
+    } catch (e) {
+      btn.disabled = false;
+      err(e.code === 'same_password' ? 'Choisis un mot de passe différent de l’ancien.' : e.code === 'weak_password' ? 'Mot de passe trop faible.' : 'Changement impossible. Refais une demande de lien si celui-ci a expiré.');
     }
   });
 }
