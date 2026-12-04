@@ -32,16 +32,18 @@ const UNITS = [
   { id: 'u5', title: 'Les accords', desc: 'Jouer plusieurs notes ensemble', color: 'c-red', soon: true }
 ];
 
-// Morceaux choisis par Arthur (voir Projets/Piano-App/Morceaux.md).
-// Leurs notes viennent d'un fichier MIDI qu'il importe sur la carte du morceau ; `search` sert aux liens de recherche.
-const SONGS = [
-  { key: 'red-swan', title: 'Red Swan', from: 'Attack on Titan', icon: '🦢', search: 'Red Swan Attack on Titan' },
-  { key: 'hana-ni-natte', title: 'Hana ni Natte', from: "Les Carnets de l'apothicaire", icon: '🌸', search: 'Hana ni Natte Kusuriya no Hitorigoto' },
-  { key: 'kass', title: 'Thème de Kass', from: 'Zelda : Breath of the Wild', icon: '🪗', search: 'Kass theme Breath of the Wild' },
-  { key: 'mipha', title: 'Thème de Mipha', from: 'Zelda : Breath of the Wild', icon: '💧', search: "Mipha's theme Breath of the Wild" },
-  { key: 'attack-on-titan', title: 'attack ON titan', from: 'Hiroyuki Sawano', icon: '⚔️', search: 'attack ON titan Hiroyuki Sawano' },
-  { key: 'hikaru-nara', title: 'Hikaru Nara', from: 'Your Lie in April (à confirmer)', icon: '🎻', search: 'Hikaru Nara Your Lie in April' }
+/* Palette des cartes (morceaux et tutos) et icônes proposées à l'import. */
+const COLORS = [
+  { id: 'green', c: '#58cc02', l: '#d7ffb8' }, { id: 'blue', c: '#1cb0f6', l: '#ddf4ff' },
+  { id: 'purple', c: '#ce82ff', l: '#f1deff' }, { id: 'pink', c: '#ff6fae', l: '#ffe0ee' },
+  { id: 'red', c: '#ff4b4b', l: '#ffdfe0' }, { id: 'orange', c: '#ff9600', l: '#ffe8c7' },
+  { id: 'gold', c: '#ffc800', l: '#fff2b8' }, { id: 'teal', c: '#14b8a6', l: '#cdf5ef' }
 ];
+const colorOf = (id) => COLORS.find((x) => x.id === id) || COLORS[1];
+const colorStyle = (id) => { const k = colorOf(id); return `--c:${k.c};--cl:${k.l}`; };
+const ICON_CHOICES = ['🎹', '🎼', '🎵', '🎶', '🎻', '🎷', '🎺', '🥁', '🎸', '🪗', '🎧', '🎤', '🎬', '🎮', '👾', '📖',
+  '🌸', '🦢', '⚔️', '🗡️', '🛡️', '🐉', '🐺', '🦊', '🐱', '🕊️', '👑', '🏰', '🧙', '🚀', '🔥', '💧',
+  '🌙', '☀️', '❄️', '🌊', '🍃', '🌈', '⭐', '💫', '❤️', '😌'];
 
 function choiceQ(prompt, answer, options, hint) {
   return { type: 'choice', kind: 'Choisis la bonne réponse', prompt, answer: String(answer), options: shuffle(options.map(String)), hint };
@@ -201,6 +203,7 @@ const sfxBad = () => { tone(220, 0, 0.25, 0.15); tone(185, 0.12, 0.35, 0.15); };
 /* ---------- Écrans principaux ---------- */
 let tab = 'theorie';
 try { tab = sessionStorage.getItem('pianoapp.tab') || 'theorie'; } catch (e) { /* stockage bloqué */ }
+if (!['libre', 'theorie', 'morceaux', 'tutos', 'profil'].includes(tab)) tab = 'theorie';
 const view = $('#view');
 
 function renderTop() {
@@ -216,8 +219,12 @@ function renderTop() {
 function render() {
   renderTop();
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-  if (tab === 'theorie') renderTheory();
+  document.body.classList.toggle('tab-libre', tab === 'libre');
+  if (tab !== 'libre' && typeof stopFree === 'function') stopFree();
+  if (tab === 'libre') renderFree();
+  else if (tab === 'theorie') renderTheory();
   else if (tab === 'morceaux') renderSongs();
+  else if (tab === 'tutos') renderTutos();
   else renderProfile();
 }
 
@@ -249,116 +256,185 @@ function renderTheory() {
   }));
 }
 
+/* ---------- Éditeur nom / icône / couleur (morceaux et tutos) ---------- */
+// o : { title, name, sub, subLabel, icon, color, intro, extra, after, okLabel, onOk(valeurs, fenêtre) }
+// onOk renvoie false pour garder la fenêtre ouverte.
+function itemDialog(o) {
+  let icon = o.icon || ICON_CHOICES[0], color = o.color || 'blue';
+  const icons = ICON_CHOICES.includes(icon) ? ICON_CHOICES : [icon].concat(ICON_CHOICES);
+  const d = showDialog(`<p class="dlg-msg">${esc(o.title)}</p>
+    ${o.intro || ''}
+    <div class="card ed-prev" id="ed-prev"><div class="ico" id="ed-prev-ico"></div><div class="body"><div class="title" id="ed-prev-name"></div><div class="sub" id="ed-prev-sub"></div></div></div>
+    <label class="ed-label" for="ed-name">Nom</label>
+    <input class="dlg-input" id="ed-name" maxlength="60" value="${esc(o.name || '')}" placeholder="Nom">
+    <label class="ed-label" for="ed-sub">${esc(o.subLabel || 'Source (facultatif)')}</label>
+    <input class="dlg-input" id="ed-sub" maxlength="60" value="${esc(o.sub || '')}" placeholder="${esc(o.subHint || 'Compositeur, anime, jeu…')}">
+    ${o.extra || ''}
+    <div class="ed-label">Icône</div>
+    <div class="icon-grid" id="ed-icons">${icons.map((i) => `<button type="button" data-icon="${esc(i)}">${esc(i)}</button>`).join('')}</div>
+    <div class="ed-label">Couleur</div>
+    <div class="swatches" id="ed-colors">${COLORS.map((k) => `<button type="button" data-color="${k.id}" style="background:${k.c}" aria-label="${k.id}"></button>`).join('')}</div>
+    ${o.after || ''}
+    <button class="btn" id="ed-ok">${esc(o.okLabel || 'Enregistrer')}</button>
+    <button class="btn ghost" data-close>Annuler</button>`);
+  const name = d.querySelector('#ed-name'), sub = d.querySelector('#ed-sub');
+  const paint = () => {
+    d.querySelector('#ed-prev').setAttribute('style', colorStyle(color));
+    d.querySelector('#ed-prev-ico').textContent = icon;
+    d.querySelector('#ed-prev-name').textContent = name.value.trim() || o.name || 'Sans nom';
+    d.querySelector('#ed-prev-sub').textContent = sub.value.trim();
+    d.querySelectorAll('#ed-icons button').forEach((b) => b.classList.toggle('on', b.dataset.icon === icon));
+    d.querySelectorAll('#ed-colors button').forEach((b) => b.classList.toggle('on', b.dataset.color === color));
+  };
+  d.querySelector('#ed-icons').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { icon = b.dataset.icon; paint(); } });
+  d.querySelector('#ed-colors').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { color = b.dataset.color; paint(); } });
+  name.addEventListener('input', paint); sub.addEventListener('input', paint);
+  d.querySelector('#ed-ok').addEventListener('click', () => {
+    if (o.onOk({ name: name.value.trim(), sub: sub.value.trim(), icon, color }, d) !== false) closeDialog();
+  });
+  paint();
+  return d;
+}
+
+/* ---------- Onglet Morceaux ---------- */
+const tutosOf = (s) => save.tutos.filter((t) => t.songId === s.id);
+const lastPlayedOf = (s) => (save.songs[s.id] && save.songs[s.id].lastPlayed) || 0;
+function sortedSongs() {
+  return save.imported.slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || lastPlayedOf(b) - lastPlayedOf(a) || String(b.id).localeCompare(String(a.id)));
+}
+function touchSong(s) { s.rev = Date.now(); persist(); }
+
 function renderSongs() {
-  const songCard = (s) => `<div class="card-row"><button class="card card-btn" data-song="${esc(s.id)}">
-      <div class="ico">${s.icon}</div><div class="body"><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.from)}</div></div>
-      <span class="badge go">Jouer</span></button>${s.imported ? `<button class="tuto-del" data-delsong="${esc(s.id)}" aria-label="Supprimer">✕</button>` : ''}</div>`;
-  const q = encodeURIComponent;
-  const mine = SONGS.map((s) => {
-    const imp = save.imported.find((x) => x.forSong === s.key);
-    if (imp) return songCard(imp);
-    const nTutos = save.tutos.filter((t) => t.song === s.title).length;
-    return `<div class="card song-todo"><div class="ico">${s.icon}</div><div class="body">
-        <div class="title">${esc(s.title)}</div><div class="sub">${esc(s.from)}</div>
-        <div class="song-actions">
-          <button class="mini go" data-addmidi="${s.key}">＋ Ajouter son MIDI</button>
-          <a class="mini" href="https://www.google.com/search?q=${q(s.search + ' piano midi')}" target="_blank" rel="noopener noreferrer">Chercher un MIDI</a>
-          <a class="mini" href="https://www.youtube.com/results?search_query=${q(s.search + ' piano tutorial')}" target="_blank" rel="noopener noreferrer">Tutos YouTube</a>
-        </div>${nTutos ? `<div class="sub">▶️ ${nTutos} tuto${nTutos > 1 ? 's' : ''} enregistré${nTutos > 1 ? 's' : ''} plus bas</div>` : ''}
-      </div></div>`;
-  }).join('');
-  const others = save.imported.filter((x) => !x.forSong || !SONGS.some((s) => s.key === x.forSong));
-  const playable = SONGS_DATA.concat(others).map(songCard).join('');
-  const songOpts = SONGS.map((s) => `<option>${esc(s.title)}</option>`).join('');
-  const tutos = save.tutos.length
-    ? save.tutos.map((t) => `<div class="card tuto">
-        <a class="tuto-link" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">
-          <div class="ico">▶️</div><div class="body"><div class="title">${esc(t.title)}</div>
-          <div class="sub">${esc([t.song, hostOf(t.url)].filter(Boolean).join(' · '))}</div></div></a>
-        <button class="tuto-del" data-del="${esc(t.id)}" aria-label="Supprimer">✕</button></div>`).join('')
-    : '<p class="muted" style="font-weight:600">Aucun lien pour l’instant.</p>';
-
+  const list = sortedSongs();
+  const cards = list.map((s) => `<div class="card-row" style="${colorStyle(s.color)}">
+      <button class="card card-btn tint" data-song="${esc(s.id)}">
+        <div class="ico">${esc(s.icon || '🎹')}</div>
+        <div class="body"><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.from || '')}</div></div>
+      </button>
+      <button class="row-btn" data-fav="${esc(s.id)}" aria-label="Favori">${s.fav ? '⭐' : '☆'}</button>
+      <button class="row-btn" data-menu="${esc(s.id)}" aria-label="Options">⋮</button></div>`).join('');
   view.innerHTML = `<h1>Morceaux</h1>
-    <h2>Mes morceaux</h2>
-    ${mine}
-    <h2>Autres morceaux</h2>
-    ${playable}
-    <button class="btn blue" id="btn-midi">Importer un autre fichier MIDI</button>
-    <input type="file" id="file-midi" accept=".mid,.midi,audio/midi,audio/x-midi" class="hidden">
-    <div class="note-box">Au casque : mode manuel, tu mets en pause et tu reviens en arrière quand tu veux.<br>
-      Sans casque : bouton 🎤 Écoute dans le lecteur, la musique attend que tu joues la bonne note.</div>
-
-    <h2>Mes tutos</h2>
-    ${tutos}
-    <form class="tuto-form" id="tuto-form">
-      <input id="tuto-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Colle le lien du tuto (YouTube…)" required>
-      <input id="tuto-title" type="text" placeholder="Nom (facultatif)" maxlength="80">
-      <select id="tuto-song"><option value="">Morceau (facultatif)</option>${songOpts}<option>Autre</option></select>
-      <button class="btn blue" type="submit">Enregistrer le lien</button>
-    </form>`;
+    ${cards || '<div class="empty"><div class="big-ico">🎹</div><p>Aucun morceau pour l’instant.</p><p class="muted">Ajoute un fichier MIDI pour le jouer ici.</p></div>'}
+    <button class="btn blue" id="btn-midi">＋ Ajouter un morceau</button>
+    <input type="file" id="file-midi" accept=".mid,.midi,audio/midi,audio/x-midi,audio/mid" class="hidden">
+    <div class="note-box">Il te faut un fichier MIDI (.mid) du morceau.
+      <a href="https://www.google.com/search?q=${encodeURIComponent('piano midi download')}" target="_blank" rel="noopener noreferrer">Chercher un MIDI sur Google</a>.<br>
+      Au casque : mode manuel, tu mets en pause et tu reviens en arrière quand tu veux. Sans casque : bouton 🎤 dans le lecteur.</div>`;
 
   view.querySelectorAll('[data-song]').forEach((b) => b.addEventListener('click', () => openPlayer(b.dataset.song)));
-  let midiFor = null; // morceau de la liste auquel on attache le fichier choisi
-  $('#btn-midi').addEventListener('click', () => { midiFor = null; $('#file-midi').click(); });
-  view.querySelectorAll('[data-addmidi]').forEach((b) => b.addEventListener('click', () => { midiFor = b.dataset.addmidi; $('#file-midi').click(); }));
+  view.querySelectorAll('[data-fav]').forEach((b) => b.addEventListener('click', () => {
+    const s = save.imported.find((x) => x.id === b.dataset.fav); if (!s) return;
+    s.fav = !s.fav; touchSong(s); render();
+  }));
+  view.querySelectorAll('[data-menu]').forEach((b) => b.addEventListener('click', () => songMenu(b.dataset.menu)));
+  $('#btn-midi').addEventListener('click', () => $('#file-midi').click());
   $('#file-midi').addEventListener('change', (e) => {
     const f = e.target.files[0]; e.target.value = '';
-    const key = midiFor;
-    if (f) f.arrayBuffer().then((buf) => importMidi(buf, f.name, key)).catch(() => toast('Fichier illisible.'));
+    if (f) f.arrayBuffer().then((buf) => importMidi(buf, f.name)).catch(() => toast('Fichier illisible.'));
   });
-  view.querySelectorAll('[data-delsong]').forEach((b) => b.addEventListener('click', async () => {
-    const s = save.imported.find((x) => x.id === b.dataset.delsong); if (!s) return;
-    if (await ask(`Supprimer le morceau « ${s.title} » ?`, 'Supprimer', true)) {
-      save.imported = save.imported.filter((x) => x.id !== s.id); delete save.songs[s.id]; persist(); render();
-    }
-  }));
-  $('#tuto-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    let raw = $('#tuto-url').value.trim();
-    if (raw && !/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
-    let url;
-    try { url = new URL(raw); } catch (err) { url = null; }
-    if (!url || !/^https?:$/.test(url.protocol)) { toast('Ce lien n’a pas l’air valide.'); return; }
-    const song = $('#tuto-song').value;
-    const title = $('#tuto-title').value.trim() || (song && song !== 'Autre' ? `Tuto ${song}` : hostOf(url.href));
-    save.tutos.push({ id: String(Date.now()), url: url.href, title, song: song === 'Autre' ? '' : song, added: today() });
-    persist(); render(); toast('Lien enregistré !');
-  });
-  view.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
-    const t = save.tutos.find((x) => x.id === b.dataset.del); if (!t) return;
-    if (await ask(`Supprimer le lien « ${t.title} » ?`, 'Supprimer', true)) {
-      save.tutos = save.tutos.filter((x) => x.id !== t.id); persist(); render();
-    }
-  }));
 }
-// Import d'un fichier MIDI : on lit, on montre un résumé, on enregistre sur le téléphone.
-// songKey : morceau de la liste (Red Swan…) auquel ce fichier est attaché, ou null.
-function importMidi(buf, fileName, songKey) {
+
+function songMenu(id) {
+  const s = save.imported.find((x) => x.id === id); if (!s) return;
+  const tutos = tutosOf(s);
+  const d = showDialog(`<p class="dlg-msg">${esc(s.icon || '🎹')} ${esc(s.title)}</p>
+    <button class="btn blue" id="sm-edit">✏️ Modifier nom, icône, couleur</button>
+    ${tutos.map((t) => `<a class="btn ghost linkbtn" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">▶️ ${esc(t.title)}</a>`).join('')}
+    <button class="btn ghost danger" id="sm-del">🗑 Supprimer le morceau</button>
+    <button class="btn ghost" data-close>Fermer</button>`);
+  d.querySelector('#sm-edit').addEventListener('click', () => {
+    itemDialog({
+      title: 'Modifier le morceau', name: s.title, sub: s.from, icon: s.icon, color: s.color,
+      onOk(v) { s.title = v.name || s.title; s.from = v.sub; s.icon = v.icon; s.color = v.color; touchSong(s); render(); toast('Morceau modifié.'); }
+    });
+  });
+  d.querySelector('#sm-del').addEventListener('click', async () => {
+    closeDialog();
+    if (await ask(`Supprimer le morceau « ${s.title} » ?`, 'Supprimer', true)) {
+      save.imported = save.imported.filter((x) => x.id !== s.id); delete save.songs[s.id];
+      save.tutos.forEach((t) => { if (t.songId === s.id) delete t.songId; });
+      persist(); render();
+    }
+  });
+}
+
+// Import d'un fichier MIDI : on lit, puis une fenêtre laisse choisir nom, icône et couleur.
+function importMidi(buf, fileName) {
   let parsed;
   try { parsed = parseMidi(buf); } catch (e) { toast(e.message || 'Fichier MIDI illisible.'); return; }
-  const target = SONGS.find((s) => s.key === songKey) || null;
-  const base = target ? target.title
-    : fileName.replace(/\.(mid|midi)$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 60) || 'Morceau';
+  let base = fileName.replace(/\.(mid|midi)$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Morceau';
+  base = base.charAt(0).toUpperCase() + base.slice(1);
   let song;
   try { song = midiToSong(parsed, base, false); } catch (e) { toast(e.message); return; }
-  const d = showDialog(`<p class="dlg-msg">Morceau trouvé : ${song.info.count} notes, ${song.phrases.length} phrase${song.phrases.length > 1 ? 's' : ''}, ${song.bpm} bpm.</p>
-    <p class="muted" style="font-weight:600;margin:-8px 0 12px">Mains séparées d’après : ${esc(song.info.how)}. Main droite : ${song.info.right} notes, main gauche : ${song.info.count - song.info.right}.</p>
-    <input class="dlg-input" id="midi-name" maxlength="60" value="${esc(base)}">
-    <label class="dlg-check"><input type="checkbox" id="midi-swap"> Inverser main droite et main gauche</label>
-    <button class="btn" id="midi-ok">Ajouter le morceau</button>
-    <button class="btn ghost" data-close>Annuler</button>`);
-  d.querySelector('#midi-ok').addEventListener('click', () => {
-    const name = d.querySelector('#midi-name').value.trim() || base;
-    const final = midiToSong(parsed, name, d.querySelector('#midi-swap').checked);
-    delete final.info;
-    if (target) { // remplace l'ancien fichier de ce morceau s'il y en avait un
-      final.forSong = target.key; final.icon = target.icon; final.from = `${target.from} · MIDI importé`;
-      save.imported = save.imported.filter((x) => x.forSong !== target.key);
+  itemDialog({
+    title: 'Nouveau morceau', name: base, icon: '🎹', color: COLORS[save.imported.length % COLORS.length].id,
+    okLabel: 'Ajouter le morceau',
+    intro: `<p class="muted" style="font-weight:600;margin:-8px 0 12px">${song.info.count} notes, ${song.phrases.length} phrase${song.phrases.length > 1 ? 's' : ''}, ${song.bpm} bpm. Mains séparées d’après : ${esc(song.info.how)} (droite : ${song.info.right} notes, gauche : ${song.info.count - song.info.right}).</p>`,
+    after: '<label class="dlg-check"><input type="checkbox" id="midi-swap"> Inverser main droite et main gauche</label>',
+    onOk(v, d) {
+      const final = midiToSong(parsed, v.name || base, d.querySelector('#midi-swap').checked);
+      delete final.info;
+      final.icon = v.icon; final.color = v.color; final.from = v.sub; final.rev = Date.now();
+      save.imported.push(final);
+      persist(); render(); toast('Morceau ajouté !');
     }
-    save.imported.push(final);
-    persist(); closeDialog(); render(); toast('Morceau ajouté !');
   });
 }
+
+/* ---------- Onglet Tutos YouTube ---------- */
+function normUrl(raw) {
+  raw = (raw || '').trim();
+  if (raw && !/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
+  try { const u = new URL(raw); return /^https?:$/.test(u.protocol) ? u.href : null; } catch (e) { return null; }
+}
+function renderTutos() {
+  const songName = (t) => { const s = save.imported.find((x) => x.id === t.songId); return s ? s.title : t.song || ''; };
+  const cards = save.tutos.slice().reverse().map((t) => `<div class="card-row" style="${colorStyle(t.color || 'red')}">
+      <a class="card card-btn tint tuto-link" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">
+        <div class="ico">${esc(t.icon || '▶️')}</div>
+        <div class="body"><div class="title">${esc(t.title)}</div><div class="sub">${esc([songName(t), t.sub || hostOf(t.url)].filter(Boolean).join(' · '))}</div></div>
+      </a><button class="row-btn" data-tmenu="${esc(t.id)}" aria-label="Options">⋮</button></div>`).join('');
+  view.innerHTML = `<h1>Tutos YouTube</h1>
+    ${cards || '<div class="empty"><div class="big-ico">▶️</div><p>Aucun tuto enregistré.</p><p class="muted">Garde ici les liens des tutoriels à consulter plus tard.</p></div>'}
+    <button class="btn blue" id="btn-tuto">＋ Ajouter un tuto</button>`;
+  $('#btn-tuto').addEventListener('click', () => tutoDialog(null));
+  view.querySelectorAll('[data-tmenu]').forEach((b) => b.addEventListener('click', () => {
+    const t = save.tutos.find((x) => x.id === b.dataset.tmenu); if (!t) return;
+    const d = showDialog(`<p class="dlg-msg">${esc(t.icon || '▶️')} ${esc(t.title)}</p>
+      <button class="btn blue" id="tm-edit">✏️ Modifier</button>
+      <button class="btn ghost danger" id="tm-del">🗑 Supprimer le tuto</button>
+      <button class="btn ghost" data-close>Fermer</button>`);
+    d.querySelector('#tm-edit').addEventListener('click', () => tutoDialog(t));
+    d.querySelector('#tm-del').addEventListener('click', async () => {
+      closeDialog();
+      if (await ask(`Supprimer le tuto « ${t.title} » ?`, 'Supprimer', true)) { save.tutos = save.tutos.filter((x) => x.id !== t.id); persist(); render(); }
+    });
+  }));
+}
+// t = null : nouveau tuto ; sinon on modifie t.
+function tutoDialog(t) {
+  const songs = sortedSongs();
+  const opts = songs.map((s) => `<option value="${esc(s.id)}" ${t && t.songId === s.id ? 'selected' : ''}>${esc(s.title)}</option>`).join('');
+  itemDialog({
+    title: t ? 'Modifier le tuto' : 'Nouveau tuto', name: t ? t.title : '', sub: t ? t.sub || '' : '', subLabel: 'Chaîne ou auteur (facultatif)', subHint: 'Nom de la chaîne',
+    icon: t ? t.icon || '▶️' : '▶️', color: t ? t.color || 'red' : 'red', okLabel: t ? 'Enregistrer' : 'Ajouter le tuto',
+    extra: `<label class="ed-label" for="ed-url">Lien</label>
+      <input class="dlg-input" id="ed-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(t ? t.url : '')}" placeholder="Colle le lien YouTube">
+      <label class="ed-label" for="ed-song">Morceau lié (facultatif)</label>
+      <select class="dlg-input" id="ed-song"><option value="">Aucun</option>${opts}</select>`,
+    onOk(v, d) {
+      const url = normUrl(d.querySelector('#ed-url').value);
+      if (!url) { toast('Ce lien n’a pas l’air valide.'); return false; }
+      const songId = d.querySelector('#ed-song').value;
+      const rec = t || { id: String(Date.now()), added: today() };
+      Object.assign(rec, { url, title: v.name || hostOf(url), sub: v.sub, icon: v.icon, color: v.color, songId: songId || undefined });
+      delete rec.song; // ancien champ texte, remplacé par songId
+      if (!t) save.tutos.push(rec);
+      persist(); render(); toast(t ? 'Tuto modifié.' : 'Tuto ajouté !');
+    }
+  });
+}
+
 function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } }
 
 let installPrompt = null;
@@ -373,6 +449,16 @@ function applyOrientation() {
     if (o === 'any') screen.orientation.unlock();
     else screen.orientation.lock(o).catch(() => {});
   } catch (e) { /* non géré sur cet appareil */ }
+}
+
+// Bouton « tourner l'écran » : bascule paysage <-> portrait (verrou d'orientation, retenu dans les réglages).
+async function rotateScreen() {
+  const next = innerWidth > innerHeight ? 'portrait' : 'landscape';
+  save.settings.orientation = next; persist();
+  try {
+    if (!isInstalled() && !document.fullscreenElement && document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+    await screen.orientation.lock(next);
+  } catch (e) { toast('Tourne simplement ton téléphone pour changer d’orientation.'); }
 }
 
 function renderProfile() {
@@ -402,6 +488,7 @@ function renderProfile() {
     ${seg('sound', [true, false], ['Activé', 'Coupé'])}
     <h2>Orientation</h2>
     ${seg('orientation', ['landscape', 'portrait', 'any'], ['Paysage', 'Portrait', 'Libre'])}
+    <button class="btn ghost" id="btn-rotate" style="margin-top:12px">↻ Tourner l’écran maintenant</button>
     <p class="muted" style="font-size:14px;font-weight:600">${isInstalled() ? 'L’appli installée se tourne toute seule.' : 'Dans le navigateur, tourne simplement ton téléphone : l’appli installée, elle, se tournera toute seule.'}</p>
     <h2>Application</h2>
     ${install}
@@ -422,6 +509,7 @@ function renderProfile() {
     save.settings[name] = v; persist(); render();
     if (name === 'orientation') applyOrientation();
   }));
+  $('#btn-rotate').addEventListener('click', rotateScreen);
   const bi = $('#btn-install');
   if (bi) bi.addEventListener('click', async () => { installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; render(); });
   if (typeof bindCloudAccount === 'function') bindCloudAccount();

@@ -136,6 +136,7 @@ async function cloudConnect(choose) {
   Cloud.status = 'sync'; renderCloudStatus();
   const remote = await Cloud.back.load();
   Cloud.songIds = new Set(remote.songs.map((s) => s.id));
+  Cloud.songRev = new Map(remote.songs.map((s) => [s.id, s.rev || 0]));
   const localIds = new Set(save.imported.map((s) => s.id));
   const merged = save.imported.concat(remote.songs.filter((s) => !localIds.has(s.id)));
   if (remote.progress) {
@@ -179,7 +180,10 @@ function cloudPush(force) {
       const sig = JSON.stringify(body);
       if (force || sig !== Cloud.lastSig) { await back.saveProgress(body); Cloud.lastSig = sig; }
       const now = new Set(save.imported.map((s) => s.id));
-      for (const s of save.imported) if (!Cloud.songIds.has(s.id)) { await back.saveSong(clone(s)); Cloud.songIds.add(s.id); }
+      for (const s of save.imported) {
+        // nouveau morceau, ou morceau modifié (nom, icône, couleur, favori : `rev` change)
+        if (!Cloud.songIds.has(s.id) || (Cloud.songRev.get(s.id) || 0) !== (s.rev || 0)) { await back.saveSong(clone(s)); Cloud.songIds.add(s.id); Cloud.songRev.set(s.id, s.rev || 0); }
+      }
       for (const id of [...Cloud.songIds]) if (!now.has(id)) { await back.deleteSong(id); Cloud.songIds.delete(id); }
       Cloud.status = 'ok';
     } catch (e) {

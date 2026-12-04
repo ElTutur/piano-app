@@ -60,7 +60,7 @@ const playerEl = $('#player');
 
 function songPrefs(id) {
   save.songs = save.songs || {};
-  const pr = { speed: 0.75, hands: 'both', soundLeft: true, soundRight: true, phrase: 0, ...save.songs[id] };
+  const pr = { speed: 0.75, hands: 'both', soundLeft: true, soundRight: true, names: true, phrase: 0, ...save.songs[id] };
   if (pr.guide === false) { pr.soundLeft = pr.soundRight = false; } // ancien réglage « muet »
   delete pr.guide;
   save.songs[id] = pr;
@@ -76,6 +76,7 @@ function openPlayer(id) {
   if (P) closePlayer(true);
   const song = prepareSong(def);
   const pr = songPrefs(id);
+  pr.lastPlayed = Date.now();
   const idx = Math.min(pr.phrase || 0, song.phrases.length - 1);
   P = { song, pr, t: song.phrases[idx].start - LEAD, playing: false, loop: false, phraseIdx: idx,
         last: 0, raf: 0, drag: null, pressed: null, wake: null, done: false, started: false,
@@ -91,10 +92,15 @@ function openPlayer(id) {
   P.ro = new ResizeObserver(resizeCanvas); P.ro.observe($('#p-stage'));
   resizeCanvas();
   updatePhraseUI(); updateControls(); updateOptions();
+  // Dans le navigateur, en paysage : plein écran pour gagner la barre d'adresse.
+  if (!isInstalled() && innerWidth > innerHeight && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+    const me2 = P;
+    document.documentElement.requestFullscreen().then(() => { if (P === me2) P.fs = true; else if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }).catch(() => {});
+  }
   // Astuce paysage (une fois par visite), si le téléphone est tenu droit.
   if (!openPlayer.tipShown && matchMedia('(orientation: portrait) and (max-width: 600px)').matches && save.settings.orientation !== 'portrait') {
     openPlayer.tipShown = true;
-    setTimeout(() => toast('Astuce : tourne ton téléphone en paysage pour un plus grand clavier.'), 400);
+    setTimeout(() => toast('Astuce : appuie sur ↻ pour passer en paysage et avoir un plus grand clavier.'), 400);
   }
   const me = P; // une seule boucle d'animation par ouverture du lecteur
   const loop = (ts) => { if (P !== me) return; frame(ts); P.raf = requestAnimationFrame(loop); };
@@ -107,6 +113,7 @@ function closePlayer(fromBack) {
   if (P.ro) P.ro.disconnect();
   stopMic();
   setWake(false);
+  if (P.fs && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   P = null;
   playerEl.classList.add('hidden'); playerEl.innerHTML = '';
   document.body.style.overflow = '';
@@ -123,6 +130,8 @@ function playerHTML() {
       <button class="l-close" id="p-close" aria-label="Fermer">✕</button>
       <div class="p-title"><b>${esc(s.title)}</b><span id="p-phrase"></span></div>
       <button class="mic-btn" id="p-mic">🎤 Écoute</button>
+      <button class="top-btn" id="p-rot" aria-label="Tourner l'écran">↻</button>
+      <button class="top-btn" id="p-gear" aria-label="Réglages">⚙️</button>
     </div>
     <div class="p-stage" id="p-stage"><canvas id="p-canvas"></canvas><div class="p-hint" id="p-hint"></div><div class="p-flash hidden" id="p-flash"></div></div>
     <div class="p-timeline" id="p-timeline">${segs}<div class="p-cursor" id="p-cursor"></div></div>
@@ -132,8 +141,9 @@ function playerHTML() {
       <button class="pc play" id="p-play" aria-label="Lecture">${svg('play')}</button>
       <button class="pc" id="p-loop" aria-label="Boucle sur la phrase">${svg('loop')}</button>
       <button class="pc" id="p-next" aria-label="Phrase suivante">${svg('next')}</button>
+      <button class="pc speed" id="p-speed" aria-label="Vitesse"></button>
     </div>
-    <div class="p-opts">
+    <div class="p-panel hidden" id="p-panel">
       <div class="p-row"><span>Vitesse</span><div class="seg sm" data-opt="speed">
         <button data-v="0.5">50 %</button><button data-v="0.75">75 %</button><button data-v="1">100 %</button></div>
         <span class="badge" id="p-tempo"></span></div>
@@ -141,6 +151,10 @@ function playerHTML() {
         <button data-v="left">Gauche</button><button data-v="both">Les 2</button><button data-v="right">Droite</button></div></div>
       <div class="p-row"><span>Son</span><div class="seg sm" id="p-sound">
         <button data-h="soundLeft"></button><button data-h="soundRight"></button></div></div>
+      <div class="p-row"><span>Noms</span><div class="seg sm" data-opt="names">
+        <button data-v="true">Affichés</button><button data-v="false">Cachés</button></div></div>
+      <div class="p-row"><span>Erreur</span><div class="seg sm" id="p-err">
+        <button data-v="note">Note</button><button data-v="mesure">Mesure</button><button data-v="phrase">Phrase</button></div></div>
     </div>`;
 }
 
@@ -161,6 +175,15 @@ function bindPlayer() {
     updateControls(); updatePhraseUI();
   });
   $('#p-mic').addEventListener('click', toggleListen);
+  $('#p-rot').addEventListener('click', rotateScreen);
+  $('#p-gear').addEventListener('click', () => { $('#p-panel').classList.toggle('hidden'); updateControls(); });
+  $('#p-speed').addEventListener('click', () => {
+    const v = [0.5, 0.75, 1]; P.pr.speed = v[(Math.max(0, v.indexOf(P.pr.speed)) + 1) % v.length]; persist(); updateOptions();
+  });
+  $('#p-err').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    save.settings.errorMode = b.dataset.v; persist(); updateOptions();
+  });
   $('#p-timeline').addEventListener('click', (e) => {
     const seg = e.target.closest('.ph-seg'); if (!seg) return;
     goPhrase(Number(seg.dataset.ph));
@@ -169,6 +192,7 @@ function bindPlayer() {
     const b = e.target.closest('button'); if (!b) return;
     const opt = s.dataset.opt; let v = b.dataset.v;
     if (opt === 'speed') v = Number(v);
+    if (opt === 'names') v = v === 'true';
     P.pr[opt] = v; persist();
     if (opt === 'hands') applyHands();
     updateOptions();
@@ -185,6 +209,7 @@ function bindPlayer() {
     const r = c.getBoundingClientRect(); const x = e.clientX - r.left, y = e.clientY - r.top;
     const lay = P.lay; if (!lay) return;
     unlockAudio();
+    $('#p-panel').classList.add('hidden');
     if (y >= lay.hitY) { // touche du clavier : on l'entend
       const m = keyAt(x, y - lay.hitY);
       if (m != null) { P.pressed = m; tone(midiFreq(m)); }
@@ -318,6 +343,7 @@ function updateControls() {
   play.innerHTML = svg(P.playing ? 'pause' : 'play');
   play.setAttribute('aria-label', P.playing ? 'Pause' : 'Lecture');
   $('#p-loop').classList.toggle('on', P.loop);
+  $('#p-gear').classList.toggle('on', !$('#p-panel').classList.contains('hidden'));
   const mic = $('#p-mic');
   mic.classList.toggle('on', P.listen);
   if (!P.listen) mic.textContent = '🎤 Écoute';
@@ -346,6 +372,8 @@ function updateOptions() {
     b.classList.toggle('on', on);
     b.textContent = `${on ? '🔊' : '🔇'} ${b.dataset.h === 'soundLeft' ? 'Gauche' : 'Droite'}`;
   });
+  playerEl.querySelectorAll('#p-err button').forEach((b) => b.classList.toggle('on', b.dataset.v === save.settings.errorMode));
+  $('#p-speed').textContent = `${Math.round(P.pr.speed * 100)}%`;
   $('#p-tempo').textContent = `${Math.round(P.song.bpm * P.pr.speed)} bpm`;
 }
 
@@ -367,7 +395,7 @@ function resizeCanvas() {
 }
 function layout() {
   const W = P.canvas.clientWidth, H = P.canvas.clientHeight;
-  const kbH = Math.max(90, Math.min(150, H * 0.24)), hitY = H - kbH;
+  const kbH = Math.max(90, Math.min(190, H * 0.32)), hitY = H - kbH;
   const whites = []; for (let m = P.lo; m <= P.hi; m++) if (!isBlack(m)) whites.push(m);
   const ww = W / whites.length, bw = ww * 0.62, keyX = {};
   whites.forEach((m, i) => { keyX[m] = { x: i * ww, w: ww }; });
@@ -420,7 +448,7 @@ function draw() {
     const col = HAND_COL[n.hand];
     g.fillStyle = k.black ? col[1] : col[0];
     rr(g, k.x + 1.5, yt + 1, k.w - 3, Math.max(4, h - 2), 7); g.fill();
-    if (k.w >= 15 && h >= 20) {
+    if (P.pr.names !== false && k.w >= 15 && h >= 20) {
       g.fillStyle = '#fff'; g.font = `800 ${k.w >= 22 ? 11 : 9}px system-ui, sans-serif`;
       g.fillText(noteName(n.midi).replace('♯', '#'), k.x + k.w / 2, Math.min(yb, hitY) - 7);
     }
