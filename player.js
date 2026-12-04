@@ -111,7 +111,7 @@ function closePlayer(fromBack) {
   if (!P) return;
   cancelAnimationFrame(P.raf);
   if (P.ro) P.ro.disconnect();
-  stopMic();
+  stopInput();
   setWake(false);
   if (P.fs && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   P = null;
@@ -297,16 +297,17 @@ function syncTarget(from) {
 async function toggleListen() {
   unlockAudio();
   if (P.listen) {
-    P.listen = false; stopMic(); P.waiting = false;
+    P.listen = false; stopInput(); P.waiting = false;
     toast('Écoute coupée : retour au mode manuel.');
   } else {
     try {
-      await startMic();
-      if (!P) { stopMic(); return; }
+      const kind = await startInput();
+      if (!P) { stopInput(); return; }
+      P.inputKind = kind; P.mhist = [];
       P.listen = true; P.mistakes = 0;
       const ph = P.song.phrases[P.phraseIdx];
       syncTarget(P.t < ph.start ? ph.start : undefined);
-      toast(`J’écoute ${P.listenHand === 'both' ? 'les deux mains' : 'la main ' + (P.listenHand === 'left' ? 'gauche' : 'droite')} : accords et notes simultanées dans n’importe quel ordre. Le son de l’appli est coupé.`);
+      toast((kind === 'midi' ? `Piano branché en USB (${LiveMidi.name}) : écoute exacte. ` : '') + `J’écoute ${P.listenHand === 'both' ? 'les deux mains' : 'la main ' + (P.listenHand === 'left' ? 'gauche' : 'droite')} : accords et notes simultanées dans n’importe quel ordre. Le son de l’appli est coupé.`);
     } catch (e) {
       toast(location.hostname.endsWith('claude.ai') || window.top !== window
         ? 'Le micro n’est pas disponible dans ce lien. Il marche dans l’appli installée.'
@@ -326,7 +327,42 @@ function chordNames(tg) { return tg.notes.map((n) => noteName(n.midi)).join(' ')
 //    quelques dB par rapport à son plus bas niveau depuis le début de l'attente (une note déjà qui sonne ne compte pas,
 //    une note rejouée oui) ; l'ordre entre les notes n'a aucune importance ;
 //  - une autre note qui apparaît nettement et reste plus de 0,25 s est une erreur.
+function validateTarget(tg) { P.ti++; P.waiting = false; P.gs = null; P.lastDone = performance.now(); flash(true, chordNames(tg)); }
+function registerMistake(tg, gs, midi) {
+  P.mistakes++;
+  const missing = tg.notes.filter((n) => !gs.need.get(n.midi % 12).ok);
+  flash(false, `${noteName(midi)} au lieu de ${chordNames({ notes: missing.length ? missing : tg.notes })}`);
+  const mode = save.settings.errorMode;
+  if (mode === 'phrase') goPhrase(phraseAt(tg.start));
+  else if (mode === 'mesure') {
+    const bm = P.song.beatsPerMeasure, ms = Math.floor(tg.start / bm) * bm;
+    seek(ms - 1); syncTarget(ms);
+  } else syncTarget(tg.start);
+  updatePhraseUI();
+}
+// Piano branché en USB : chaque touche enfoncée est un événement exact (aucun seuil, aucune confusion possible).
+function listenStepMidi() {
+  const ev = LiveMidi.events.splice(0), tnow = performance.now();
+  const heard = $('#p-heard');
+  if (heard) { const t = midiHeld().slice(0, 5).map(noteName).join(' '); heard.textContent = t; heard.classList.toggle('on', !!t); }
+  P.mhist = (P.mhist || []).concat(ev).filter((e) => tnow - e.t < 600);
+  if (!P.waiting) return;
+  const tg = P.targets[P.ti]; if (!tg) return;
+  let gs = P.gs;
+  if (!gs || gs.ti !== P.ti) {
+    gs = P.gs = { ti: P.ti, need: new Map(), t0: tnow - 20 };
+    // une note jouée juste avant que l'appli attende compte (mais pas celles de la cible précédente)
+    tg.pcs.forEach((pc) => gs.need.set(pc, { ok: P.mhist.some((h) => h.midi % 12 === pc && h.t >= (P.lastDone || 0)) }));
+  }
+  for (const e of ev) {
+    const pc = e.midi % 12, st = gs.need.get(pc);
+    if (st) { st.ok = true; continue; }
+    if (e.t >= gs.t0) { registerMistake(tg, gs, e.midi); return; }
+  }
+  if ([...gs.need.values()].every((s) => s.ok)) validateTarget(tg);
+}
 function listenStep() {
+  if (LiveMidi.on) return listenStepMidi();
   const r = readMic();
   const heard = $('#p-heard');
   if (heard && r.fresh) { const t = r.notes.slice(0, 4).map((n) => noteName(n.midi)).join(' '); heard.textContent = t; heard.classList.toggle('on', !!t); }
@@ -349,8 +385,7 @@ function listenStep() {
     if (!st.ok) { if (l >= T.on && l >= st.min + T.rise) { if (++st.cnt >= 2) st.ok = true; } else st.cnt = 0; }
   }
   if ([...gs.need.values()].every((s) => s.ok)) {
-    P.ti++; P.waiting = false; P.gs = null;
-    flash(true, chordNames(tg));
+    validateTarget(tg);
     return;
   }
   // Fausse note : un nom de note qui n'est pas dans la cible, nettement présent et qui vient d'être joué.
@@ -361,16 +396,7 @@ function listenStep() {
     const wrongNote = r.notes.find((n) => n.midi % 12 === pc && n.midi <= 96);
     if (wrongNote && l >= T.err && l >= o.min + T.rise) o.ms += r.dt; else o.ms = Math.max(0, o.ms - r.dt);
     if (o.ms >= 250) {
-      P.mistakes++;
-      const missing = tg.notes.filter((n) => !gs.need.get(n.midi % 12).ok);
-      flash(false, `${noteName(wrongNote.midi)} au lieu de ${chordNames({ notes: missing.length ? missing : tg.notes })}`);
-      const mode = save.settings.errorMode;
-      if (mode === 'phrase') goPhrase(phraseAt(tg.start));
-      else if (mode === 'mesure') {
-        const bm = P.song.beatsPerMeasure, ms = Math.floor(tg.start / bm) * bm;
-        seek(ms - 1); syncTarget(ms);
-      } else syncTarget(tg.start);
-      updatePhraseUI();
+      registerMistake(tg, gs, wrongNote.midi);
       return;
     }
   }

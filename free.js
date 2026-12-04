@@ -117,10 +117,10 @@ async function toggleFreeListen() {
   if (Free.listening) { stopFree(); renderFree(); return; }
   try {
     releaseAll();
-    await startMic();
+    Free.kind = await startInput();
     Free.listening = true; Free.seen = 0; Free.lastNotes = [];
     renderFree();
-    toast('Écoute en marche : le son de l’appli est coupé. Joue une note sur ton piano.');
+    toast(Free.kind === 'midi' ? `Piano branché en USB (${LiveMidi.name}) : écoute exacte.` : 'Écoute au micro : le son de l’appli est coupé. Joue une note sur ton piano.');
   } catch (e) {
     toast(location.hostname.endsWith('claude.ai') || window.top !== window
       ? 'Le micro n’est pas disponible dans ce lien. Il marche dans l’appli installée.'
@@ -129,12 +129,19 @@ async function toggleFreeListen() {
 }
 function stopFree() {
   if (Free.raf) { cancelAnimationFrame(Free.raf); Free.raf = 0; }
-  if (Free.listening) { Free.listening = false; stopMic(); }
+  if (Free.listening) { Free.listening = false; stopInput(); }
   releaseAll();
 }
 function freeLoop(ts) {
   Free.raf = 0;
   if (!Free.listening || tab !== 'libre') return;
+  if (LiveMidi.on) {
+    const held = midiHeld(), info2 = $('#f-info');
+    if (info2) info2.textContent = held.length ? 'Piano USB : ' + held.map(noteLabel).join(' ') : 'Piano USB branché';
+    document.querySelectorAll('#f-kb .det').forEach((k) => k.classList.remove('det'));
+    held.forEach((m) => { const el = keyEl(m); if (el) el.classList.add('det'); });
+    Free.raf = requestAnimationFrame(freeLoop); return;
+  }
   const r = readMic(), name = $('#f-name'), info = $('#f-info');
   if (name && r.fresh) {
     if (r.notes.length) {

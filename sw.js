@@ -1,7 +1,7 @@
 // Service worker : garde l'appli en mémoire pour qu'elle marche sans Internet.
 // Stratégie « réseau d'abord » : la version en ligne la plus récente gagne,
 // la copie en cache sert seulement hors connexion.
-const CACHE = 'piano-app-v9';
+const CACHE = 'piano-app-v10';
 const FILES = [
   './',
   'index.html',

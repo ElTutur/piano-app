@@ -20,17 +20,20 @@ const SUBHARM = [12, 19, 24, 28, 31, 34]; // écarts (en demi-tons) entre une no
 const micThresholds = () => MIC_SENS[(typeof save !== 'undefined' && save.settings && save.settings.sens) || 2] || MIC_SENS[2];
 const mFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
-const Mic = { stream: null, src: null, an: null, fbuf: null, tbuf: null, frame: 0, st: null, last: { notes: [], pcs: new Map(), midi: null, f: 0, rms: 0, fresh: false, dt: 0 }, lastTs: 0 };
+const Mic = { ctx: null, stream: null, src: null, an: null, fbuf: null, tbuf: null, frame: 0, st: null, last: { notes: [], pcs: new Map(), midi: null, f: 0, rms: 0, fresh: false, dt: 0 }, lastTs: 0 };
 
 async function startMic() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Micro non disponible ici.');
-  unlockAudio();
+  // Contexte audio réservé au micro (grande mémoire tampon : pas de craquements) ; celui du synthé est mis en pause.
+  try { if (typeof audioCtx !== 'undefined' && audioCtx && audioCtx.state === 'running') await audioCtx.suspend(); } catch (e) { /* tant pis */ }
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
   });
   Mic.stream = stream;
-  Mic.src = audioCtx.createMediaStreamSource(stream);
-  Mic.an = audioCtx.createAnalyser();
+  Mic.ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
+  if (Mic.ctx.state === 'suspended') await Mic.ctx.resume();
+  Mic.src = Mic.ctx.createMediaStreamSource(stream);
+  Mic.an = Mic.ctx.createAnalyser();
   Mic.an.fftSize = MIC_FFT;
   Mic.an.smoothingTimeConstant = 0.25;
   Mic.an.minDecibels = -140; Mic.an.maxDecibels = -10;
@@ -43,6 +46,8 @@ function stopMic() {
   try { if (Mic.src) Mic.src.disconnect(); } catch (e) { /* déjà coupé */ }
   if (Mic.stream) Mic.stream.getTracks().forEach((t) => t.stop());
   Mic.stream = Mic.src = Mic.an = null;
+  if (Mic.ctx) { Mic.ctx.close().catch(() => {}); Mic.ctx = null; }
+  try { if (typeof audioCtx !== 'undefined' && audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) { /* tant pis */ }
   Mic.last = { notes: [], pcs: new Map(), midi: null, f: 0, rms: 0, fresh: false, dt: 0 };
 }
 // À appeler à chaque image : une nouvelle analyse environ 25 fois par seconde (fresh = true), sinon on rend la dernière.
@@ -56,7 +61,7 @@ function readMic() {
   Mic.an.getFloatTimeDomainData(Mic.tbuf);
   let s = 0; for (let i = 0; i < Mic.tbuf.length; i += 4) s += Mic.tbuf[i] * Mic.tbuf[i];
   const rms = Math.sqrt(s / (Mic.tbuf.length / 4));
-  const res = detectNotes(Mic.fbuf, audioCtx.sampleRate, MIC_FFT, micThresholds().sel, Mic.st);
+  const res = detectNotes(Mic.fbuf, Mic.ctx.sampleRate, MIC_FFT, micThresholds().sel, Mic.st);
   const pcs = new Map();
   res.notes.forEach((n) => { const pc = n.midi % 12; if (!pcs.has(pc) || pcs.get(pc) < n.snr) pcs.set(pc, n.snr); });
   const top = res.notes.slice().sort((a, b) => b.snr - a.snr)[0];
@@ -163,3 +168,37 @@ function detectNotes(db, sr, fft, sel, st) {
   notes.sort((a, b) => a.midi - b.midi);
   return { notes };
 }
+
+
+/* ---------- Écoute par câble USB (MIDI) : la plus fiable ---------- */
+// Un piano numérique envoie « telle touche enfoncée » : aucune confusion, accords et deux mains compris, aucun micro.
+// Sur Android : câble USB-C (adaptateur OTG) vers le port USB du piano ; Chrome demande l'autorisation MIDI.
+const LiveMidi = { access: null, on: false, held: new Map(), events: [], name: '' };
+function bindMidiInputs() {
+  if (!LiveMidi.access) return;
+  LiveMidi.name = '';
+  for (const inp of LiveMidi.access.inputs.values()) {
+    if (inp.state === 'disconnected') continue;
+    inp.onmidimessage = onMidiMessage; LiveMidi.name = inp.name || 'Piano';
+  }
+}
+function onMidiMessage(e) {
+  const [st, n, v] = e.data, cmd = st & 0xf0;
+  if (cmd === 0x90 && v > 0) { LiveMidi.held.set(n, performance.now()); LiveMidi.events.push({ t: performance.now(), midi: n }); }
+  else if (cmd === 0x80 || (cmd === 0x90 && v === 0)) LiveMidi.held.delete(n);
+}
+async function midiConnect() {
+  if (!navigator.requestMIDIAccess) return false;
+  try {
+    if (!LiveMidi.access) { LiveMidi.access = await navigator.requestMIDIAccess(); LiveMidi.access.onstatechange = bindMidiInputs; }
+  } catch (e) { return false; }
+  bindMidiInputs();
+  return !!LiveMidi.name;
+}
+// Démarre l'écoute : piano branché en USB si possible, sinon micro. Rend 'midi' ou 'mic'.
+async function startInput() {
+  if (await midiConnect()) { LiveMidi.on = true; LiveMidi.held.clear(); LiveMidi.events.length = 0; return 'midi'; }
+  LiveMidi.on = false; await startMic(); return 'mic';
+}
+function stopInput() { LiveMidi.on = false; LiveMidi.held.clear(); LiveMidi.events.length = 0; stopMic(); }
+const midiHeld = () => [...LiveMidi.held.keys()].sort((a, b) => a - b);
