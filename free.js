@@ -139,10 +139,9 @@ function freeLoop(ts) {
   if (name && r.fresh) {
     if (r.notes.length) {
       Free.lastNotes = r.notes; Free.seen = ts;
-      name.textContent = r.notes.map((n) => noteLabel(n.midi)).join(' ');
-      info.textContent = r.notes.length === 1 ? `${Math.round(r.f)} Hz · netteté ${Math.round(r.notes[0].snr)} dB` : `${r.notes.length} notes`;
+      info.textContent = 'Entendu : ' + r.notes.map((n) => noteLabel(n.midi)).join(' ');
     } else if (ts - Free.seen > 450) {
-      Free.lastNotes = []; name.textContent = 'Piano libre'; info.textContent = 'Je t’écoute…';
+      Free.lastNotes = []; info.textContent = 'Je t’écoute…';
     }
     document.querySelectorAll('#f-kb .det').forEach((k) => k.classList.remove('det'));
     Free.lastNotes.forEach((n) => { const el = keyEl(n.midi); if (el) el.classList.add('det'); });

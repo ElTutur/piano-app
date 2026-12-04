@@ -133,7 +133,7 @@ function playerHTML() {
       <button class="top-btn" id="p-rot" aria-label="Tourner l'écran">↻</button>
       <button class="top-btn" id="p-gear" aria-label="Réglages">⚙️</button>
     </div>
-    <div class="p-stage" id="p-stage"><canvas id="p-canvas"></canvas><div class="p-hint" id="p-hint"></div><div class="p-flash hidden" id="p-flash"></div></div>
+    <div class="p-stage" id="p-stage"><canvas id="p-canvas"></canvas><div class="p-hint" id="p-hint"></div><div class="p-flash hidden" id="p-flash"></div><div class="p-heard" id="p-heard"></div></div>
     <div class="p-timeline" id="p-timeline">${segs}<div class="p-cursor" id="p-cursor"></div></div>
     <div class="p-controls">
       <button class="pc" id="p-prev" aria-label="Début de la phrase">${svg('prev')}</button>
@@ -328,15 +328,19 @@ function chordNames(tg) { return tg.notes.map((n) => noteName(n.midi)).join(' ')
 //  - une autre note qui apparaît nettement et reste plus de 0,25 s est une erreur.
 function listenStep() {
   const r = readMic();
-  const mic = $('#p-mic');
-  if (mic) mic.textContent = r.notes.length ? '🎤 ' + r.notes.slice(0, 3).map((n) => noteName(n.midi)).join(' ') : '🎤 …';
-  if (!r.fresh || !P.waiting) return;
+  const heard = $('#p-heard');
+  if (heard && r.fresh) { const t = r.notes.slice(0, 4).map((n) => noteName(n.midi)).join(' '); heard.textContent = t; heard.classList.toggle('on', !!t); }
+  if (!r.fresh) return;
+  // Historique des 0,6 dernières secondes : une note jouée juste AVANT que l'appli attende compte quand même.
+  const hs = P.hist || (P.hist = []), tnow = performance.now();
+  hs.push({ t: tnow, pcs: r.pcs }); while (hs.length && tnow - hs[0].t > 600) hs.shift();
+  if (!P.waiting) return;
   const tg = P.targets[P.ti]; if (!tg) return;
   const T = micThresholds();
   let gs = P.gs;
   if (!gs || gs.ti !== P.ti) {
     gs = P.gs = { ti: P.ti, need: new Map(), other: new Map() };
-    tg.pcs.forEach((pc) => gs.need.set(pc, { min: r.pcs.get(pc) || 0, cnt: 0, ok: false }));
+    tg.pcs.forEach((pc) => gs.need.set(pc, { min: Math.min(...(P.hist || []).map((h) => h.pcs.get(pc) || 0), r.pcs.get(pc) || 0), cnt: 0, ok: false }));
     r.pcs.forEach((l, pc) => { if (!gs.need.has(pc)) gs.other.set(pc, { min: l, ms: 0 }); });
   }
   for (const [pc, st] of gs.need) {
@@ -382,7 +386,8 @@ function updateControls() {
   $('#p-gear').classList.toggle('on', !$('#p-panel').classList.contains('hidden'));
   const mic = $('#p-mic');
   mic.classList.toggle('on', P.listen);
-  if (!P.listen) mic.textContent = '🎤 Écoute';
+  mic.textContent = P.listen ? '🎤 Stop' : '🎤 Écoute';
+  const hv = $('#p-heard'); if (hv && !P.listen) { hv.textContent = ''; hv.classList.remove('on'); }
   const hint = $('#p-hint');
   hint.classList.toggle('hidden', P.playing);
   hint.textContent = P.done ? `Bravo, morceau terminé !${P.listen ? ` Erreurs : ${P.mistakes}.` : ''} Choisis une phrase ou relance.`

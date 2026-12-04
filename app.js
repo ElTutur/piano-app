@@ -461,7 +461,7 @@ async function rotateScreen() {
     await screen.orientation.lock(next);
   } catch (e) {
     try { screen.orientation.unlock(); } catch (e2) { /* rien */ }
-    toast('Ton téléphone refuse le verrou : tourne-le simplement (active la rotation automatique).');
+    toast(isInstalled() ? 'Android bloque encore l’orientation de l’appli installée : désinstalle-la puis réinstalle-la.' : 'Ce navigateur ne permet pas de forcer l’orientation : tourne simplement le téléphone.');
   }
 }
 

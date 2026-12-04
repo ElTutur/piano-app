@@ -431,3 +431,6 @@ body.tab-libre #view { padding: calc(6px + var(--safe-top)) 0 0; max-width: none
   .free-kb { max-height: none; }
   .free .p-panel { top: 50px; right: 8px; width: 300px; }
 }
+
+.p-heard { position: absolute; left: 8px; top: 6px; z-index: 3; min-width: 0; padding: 3px 9px; border-radius: 10px; background: rgba(255,200,0,.92); color: #3c3c3c; font-weight: 800; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .12s; }
+.p-heard.on { opacity: 1; }
